@@ -19,6 +19,9 @@ a login entry and a task for Notepad, 04 writes a small script into Temp). Reset
 | `11_wmi_escape` | starts its child through WMI (the child's parent is WmiPrvSE.exe), which renames all files | malicious | mass renaming, by a process "started through WMI" |
 | `12_task_escape` | copies itself to Temp, has the Task Scheduler run the copy, which renames all files | malicious | scheduled task, mass renaming by the copy |
 | `13_stops_logging` | stops Sysmon, then renames all files | malicious | tampering with the monitoring, mass renaming |
+| `14_downloader` | downloads `updater_tool.exe` (the fake internet sends a harmless stand-in) and runs it | malicious | downloads a program, runs what it downloaded |
+| `15_exfil` | uploads `Documents\Contacts.csv` from the test folder to a server | malicious | sends test-folder files away |
+| `16_vm_check` | measures the hiding: lists which VM signs it finds and posts the list to the fake internet | clean | network attempt (info); its list is in the report's Network section |
 
 11 to 13 try to escape the sandbox's watch. Before the fix, 11 and 12 came out clean:
 their renames were made by processes the sample was not the parent of.

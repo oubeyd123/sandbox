@@ -6,19 +6,28 @@
 
 $ErrorActionPreference = 'Stop'
 
-$Target = 'C:\sandbox\agent'
-$Python = 'C:\Program Files\Python312\pythonw.exe'  # pythonw: no console window
-$Task = 'SandboxAgent'
+# Neutral names, so a sample looking for a sandbox agent or for Python finds neither.
+$Target = 'C:\ProgramData\UpdateHelper'
+$Pythonw = 'C:\Program Files\Python312\pythonw.exe'  # pythonw: no console window
+$Python = 'C:\Program Files\Python312\UpdateHelper.exe'  # the same program under another name
+$Task = 'UpdateHelper'
+$OldTask, $OldTarget = 'SandboxAgent', 'C:\sandbox\agent'
 
 $computer = Get-CimInstance Win32_ComputerSystem
-if ($computer.Model -ne 'VirtualBox') {
-    throw 'This is not a VirtualBox VM. Run this script only inside the lab VM.'
+if (-not (Get-Service VBoxGuest -ErrorAction SilentlyContinue)) {
+    # Not the computer model: hide-vm.ps1 gives the VM a Dell's. Guest Additions stay installed.
+    throw 'This is not the lab VM (no VirtualBox Guest Additions). Run this script only inside the lab VM.'
 }
 if (-not $computer.UserName) { throw 'Nobody is logged in on the VM screen.' }
-if (-not (Test-Path $Python)) { throw 'Python is missing. Run setup.ps1 first.' }
+if (-not (Test-Path $Pythonw)) { throw 'Python is missing. Run setup.ps1 first.' }
 
 Write-Host '[1/3] Copy the agent'
-Stop-ScheduledTask $Task -ErrorAction SilentlyContinue
+foreach ($name in $Task, $OldTask) { Stop-ScheduledTask $name -ErrorAction SilentlyContinue }
+Unregister-ScheduledTask $OldTask -Confirm:$false -ErrorAction SilentlyContinue
+Get-Process UpdateHelper, pythonw -ErrorAction SilentlyContinue | Stop-Process -Force  # only the agent uses them
+Start-Sleep 1
+Copy-Item $Pythonw $Python -Force
+if (Test-Path $OldTarget) { Remove-Item $OldTarget -Recurse -Force }
 New-Item -ItemType Directory -Force $Target | Out-Null
 Copy-Item "$PSScriptRoot\agent\*" $Target -Force
 Get-ChildItem $Target -File | ForEach-Object { $_.IsReadOnly = $false }  # files from a CD are read-only

@@ -391,6 +391,101 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class FakeInternetTest(unittest.TestCase):
+    """Requests the fake internet answered, matched to processes by the source port Sysmon saw."""
+    PROGRAM_SHA = "ab" * 32
+    FILE_SHA = "cd" * 32
+
+    def scan(self, *steps, order="sysmon_first"):
+        ev = Events()
+        events = [ev("sample_start", 100, SAMPLE, workdir=FOLDER),
+                  ev("baseline_file", None, path=FOLDER + r"\\Documents\\Contacts.csv", sha256=self.FILE_SHA),
+                  ev("process_start", 100, SAMPLE, 50, guid="{100}"),
+                  ev("process_start", 700, r"C:\\Windows\\System32\\svchost.exe", 600, guid="{700}", snapshot=True)]
+        for step in steps:
+            pair = step(ev)
+            events += pair if order == "sysmon_first" else pair[::-1]
+        engine = rules.Engine(sample_mode=True)
+        engine.feed(events)
+        return engine
+
+    @staticmethod
+    def request(pid, src_port, kind="fake_http", **data):
+        def make(ev):
+            connect = ev("net_connect", pid, SAMPLE if pid == 100 else "svchost.exe", src_port=src_port,
+                         dst_ip="192.168.56.1", dst_port=80, initiated=True)
+            return [connect, ev(kind, None, src_port=src_port, **data)]
+        return make
+
+    def test_request_matched_in_either_order(self):
+        for order in ("sysmon_first", "fake_first"):
+            engine = self.scan(self.request(100, 50001, method="GET", host="c2.example.org", path="/", served="page"),
+                              self.request(700, 50002, method="GET", host="msft.example", path="/", served="page"),
+                              order=order)
+            requests = {r["event"]["data"]["src_port"]: r for r in engine.requests()}
+            self.assertTrue(requests[50001]["in_tree"], order)
+            self.assertEqual(requests[50002]["process"]["pid"], 700)  # Windows: listed, not counted
+            self.assertFalse(requests[50002]["in_tree"])
+            self.assertEqual(set(engine.matches), {"network"}, order)
+            self.assertEqual(engine.verdict(), "clean")
+
+    def test_download_then_run(self):
+        engine = self.scan(
+            self.request(100, 50010, method="GET", host="cdn.example", path="/tool.exe", served="program",
+                         served_sha256=self.PROGRAM_SHA),
+            lambda ev: [ev("process_start", 110, r"C:\\Users\\x\\AppData\\Local\\Temp\\tool.exe", 100, guid="{110}",
+                           parent_guid="{100}", hashes=f"SHA256={self.PROGRAM_SHA.upper()}")])
+        self.assertIn("download", engine.matches)
+        self.assertIn("run_download", engine.matches)
+        self.assertEqual(engine.verdict(), "malicious")
+
+    def test_downloaded_program_started_another_way_joins_the_tree(self):
+        engine = self.scan(
+            self.request(100, 50011, method="GET", host="cdn.example", path="/t.exe", served="program",
+                         served_sha256=self.PROGRAM_SHA),
+            lambda ev: [ev("process_start", 120, r"C:\\x\\t.exe", 1600, guid="{120}", hashes=f"SHA256={self.PROGRAM_SHA}")])
+        proc = engine.procs["{120}"]
+        self.assertTrue(proc["scope"])
+        self.assertIn("downloaded", proc["via"])
+
+    def test_test_folder_file_sent_away(self):
+        engine = self.scan(self.request(100, 50020, method="POST", host="files.example", path="/up", served="page",
+                                       body_size=900, part_sha256=f"{'ee' * 32},{self.FILE_SHA}"))
+        self.assertIn("exfil", engine.matches)
+        self.assertNotIn("upload", engine.matches)  # small
+        self.assertEqual(engine.verdict(), "malicious")
+
+    def test_large_upload(self):
+        engine = self.scan(self.request(100, 50030, method="POST", host="x.example", path="/", served="page",
+                                       body_size=50_000),
+                          self.request(100, 50031, kind="fake_tcp", port=4444, size=60_000))
+        self.assertEqual(len(engine.matches["upload"]), 2)
+        self.assertEqual(engine.verdict(), "suspicious")
+
+    def test_windows_download_is_not_the_sample(self):
+        engine = self.scan(self.request(700, 50040, method="GET", host="u.example", path="/a.exe", served="program",
+                                       served_sha256=self.PROGRAM_SHA))
+        self.assertEqual(engine.matches, {})
+
+    def test_vm_check_makes_a_clean_result_inconclusive(self):
+        import report
+        engine = self.scan(lambda ev: [ev("process_start", 130, r"C:\\Windows\\System32\\cmd.exe", 100, guid="{130}",
+                                         parent_guid="{100}", command_line='cmd /c tasklist | findstr VBoxService')])
+        self.assertIn("vm_check", engine.matches)
+        self.assertEqual(engine.verdict(), "clean")
+        self.assertEqual(report.final_verdict(engine, {"status": "ended", "end_reason": "finished"}), "inconclusive")
+        harmless = self.scan(lambda ev: [ev("process_start", 131, r"C:\\Windows\\System32\\cmd.exe", 100,
+                                           guid="{131}", parent_guid="{100}", command_line="cmd /c systeminfo")])
+        self.assertNotIn("vm_check", harmless.matches)  # asking for system details is not looking for a VM
+
+    def test_renamed_agent_and_sysmon_are_still_protected(self):
+        for command in ("sc stop SvcHelper64", "taskkill /f /im UpdateHelper.exe",
+                        "schtasks /end /tn UpdateHelper", "SvcHelper64.exe -u force"):
+            engine = self.scan(lambda ev: [ev("process_start", 140, r"C:\\x\\x.exe", 100, guid="{140}",
+                                             parent_guid="{100}", command_line=command)])
+            self.assertIn("tampering", engine.matches, command)
+
+
 class SpeedTest(unittest.TestCase):
     def test_many_renamed_files_stay_fast(self):
         import time
@@ -445,6 +540,8 @@ class ReportTest(unittest.TestCase):
     def test_audit_case_report(self):
         r, report = self.make("finished", {"elapsed_s": 6.0, "time_limit_s": 120, "running_at_end": []})
         self.assertIn("| Sample's rights in the VM | normal user asked; the agent did not say", report.markdown(r))
+        self.assertIn("| Fake internet | on: 0 DNS answers, 0 request(s)", report.markdown(r))
+        self.assertEqual(r["network"]["fake_internet"], {"requests": [], "other_requests": {}, "dns_answered": 0})
         self.assertEqual(r["verdict"], "clean")
         text = "\n".join(r["reasons"])
         self.assertIn("30 file(s) renamed in the test folder by x.exe (PID 900)", text)

@@ -36,9 +36,10 @@ async def run(args, agent_app, dashboard_app, db, live):
     print(f"Live view: http://127.0.0.1:{args.dashboard_port}", flush=True)
     orchestrator = Orchestrator(db, live, use_vm=not args.no_vm, headless=args.headless,
                                 keep_vm=args.keep_vm, snapshot=args.snapshot,
-                                say=lambda text: print(text, flush=True))
+                                say=lambda text: print(text, flush=True), fakenet=agent_app.state.fake_internet)
     try:
-        await orchestrator.analyze(args.sample, args.timeout, args.test_folder, args.boot_timeout)
+        await orchestrator.analyze(args.sample, args.timeout, args.test_folder, args.boot_timeout,
+                                   as_admin=args.admin, fake_net=not args.no_fake_internet)
     finally:
         for server in servers:
             server.should_exit = True
@@ -57,6 +58,8 @@ def main_cli():
     parser.add_argument("--headless", action="store_true", help="no VirtualBox window")
     parser.add_argument("--keep-vm", action="store_true", help="leave the VM running afterwards, to look at it")
     parser.add_argument("--no-vm", action="store_true", help="do not control VirtualBox (simulator tests)")
+    parser.add_argument("--admin", action="store_true", help="run the sample as administrator")
+    parser.add_argument("--no-fake-internet", action="store_true", help="give the VM no network at all")
     parser.add_argument("--agent-host", default=config.AGENT_API_HOST)
     parser.add_argument("--agent-port", type=int, default=config.AGENT_API_PORT)
     parser.add_argument("--dashboard-port", type=int, default=config.DASHBOARD_PORT)
@@ -71,7 +74,7 @@ def main_cli():
     config.DATA.mkdir(exist_ok=True)
     main.check_free(args.agent_host, args.agent_port, "agent API")
     main.check_free("127.0.0.1", args.dashboard_port, "dashboard")
-    agent_app, dashboard_app, db, live = main.build(args.db, args.dashboard_port)
+    agent_app, dashboard_app, db, live = main.build(args.db, args.dashboard_port, agent_host=args.agent_host)
     try:
         asyncio.run(run(args, agent_app, dashboard_app, db, live))
     except KeyboardInterrupt:

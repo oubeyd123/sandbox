@@ -114,7 +114,7 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
     @app.post("/api/scans", status_code=201, dependencies=[Depends(own_page)])
     async def start_scan(request: Request, name: Annotated[str, Query(max_length=255)],
                          timeout: Annotated[int, Query(ge=5, le=3600)] = config.TIME_LIMIT,
-                         admin: bool = False):
+                         admin: bool = False, fake_internet: bool = True):
         """The body is the .exe itself."""
         if not scanner:
             raise HTTPException(409, "Scans can only be started here when main.py runs the sandbox.")
@@ -138,7 +138,7 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
                     file.write(chunk)
             if size < 64:
                 raise HTTPException(400, "The file is empty or not a Windows program.")
-            return {"id": await scanner.start(path, name, timeout, config.TEST_FOLDER, admin)}
+            return {"id": await scanner.start(path, name, timeout, config.TEST_FOLDER, admin, fake_internet)}
         except Busy:
             raise HTTPException(409, "Another scan is running. Wait for it to end.") from None
         finally:

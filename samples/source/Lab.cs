@@ -18,9 +18,9 @@ static class Lab
     public static void Check()
     {
 #if !LOCALTEST
-        string model = Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS",
-                                         "SystemProductName", "") as string;
-        if (model != "VirtualBox") Refuse("this is not the VirtualBox lab VM");
+        // Not the computer model: hide-vm.ps1 gives the VM a real PC's. Guest Additions stay installed.
+        using (var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\VBoxGuest"))
+            if (key == null) Refuse("this is not the VirtualBox lab VM");
 #endif
         string marker = Path.Combine(Folder, "Lisezmoi.txt");
         if (!File.Exists(marker) || !File.ReadAllText(marker).StartsWith("Donnees de test du bac a sable"))

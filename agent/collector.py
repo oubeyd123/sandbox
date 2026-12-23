@@ -11,7 +11,9 @@ import hashlib
 import logging
 import os
 import queue
+import random
 import re
+import time
 import subprocess
 import threading
 from datetime import datetime, timezone
@@ -182,6 +184,31 @@ def save_sample(content, name, folder):
     path = folder / name
     path.write_bytes(content)
     return path
+
+
+class Mouse:
+    """Moves the mouse now and then, in small steps, as a person would. Never clicks."""
+
+    def __init__(self):
+        self.next = time.monotonic() + random.uniform(2, 5)
+
+    def __call__(self):
+        if time.monotonic() < self.next:
+            return
+        self.next = time.monotonic() + random.uniform(3, 8)
+        try:
+            import ctypes
+            import ctypes.wintypes
+            user32 = ctypes.windll.user32
+            width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+            point = ctypes.wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(point))
+            goal_x, goal_y = random.randint(50, max(51, width - 50)), random.randint(50, max(51, height - 50))
+            for step in range(1, 11):
+                user32.SetCursorPos(point.x + (goal_x - point.x) * step // 10, point.y + (goal_y - point.y) * step // 10)
+                time.sleep(0.02)
+        except (OSError, AttributeError, ValueError):
+            pass  # no desktop (locked screen): nothing to move
 
 
 ADMINISTRATORS = ("S-1-5-32-544", "S-1-5-114")  # Administrators; local account in Administrators

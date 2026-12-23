@@ -106,6 +106,18 @@ class FloodTest(unittest.TestCase):
         self.assertEqual(sent[0]["data"]["rights"], "normal user")  # the task did not ask for administrator
 
 
+class RenamedSysmonTest(unittest.TestCase):
+    def test_sensor_check_uses_the_configured_name(self):
+        with mock.patch.object(agent, "SYSMON_SERVICE", "SvcHelper64"):
+            self.assertEqual(agent.SensorCheck().service, "SvcHelper64")
+        self.assertEqual(agent.SensorCheck("Other").service, "Other")
+
+    def test_mouse_waits_before_moving(self):
+        with mock.patch("ctypes.windll.user32.SetCursorPos") as move:
+            collector.Mouse()()  # the first move comes after a few seconds, not at once
+        move.assert_not_called()
+
+
 class RightsTest(unittest.TestCase):
     def test_limited_token_has_no_administrator_power(self):
         import win32security

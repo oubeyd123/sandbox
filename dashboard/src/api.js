@@ -33,10 +33,10 @@ export function useApi(url, every = 0) {
 }
 
 // Sends the file to be analyzed; onProgress gets 0–1. Resolves to the analysis id.
-export function startScan(file, timeout, admin, onProgress) {
+export function startScan(file, timeout, admin, fakeInternet, onProgress) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open("POST", `/api/scans?name=${encodeURIComponent(file.name)}&timeout=${timeout}&admin=${admin}`);
+    request.open("POST", `/api/scans?name=${encodeURIComponent(file.name)}&timeout=${timeout}&admin=${admin}&fake_internet=${fakeInternet}`);
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     request.onerror = () => reject(new Error("The upload failed. Is main.py still running?"));

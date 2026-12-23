@@ -25,7 +25,12 @@ New-Item -ItemType Directory "$Files\agent" | Out-Null
 'setup.ps1', 'sysmon-config.xml', 'install-agent.ps1', 'prepare-snapshot.ps1', 'update-vm.ps1' |
     ForEach-Object { Copy-Item (Join-Path $PSScriptRoot $_) $Files }
 Get-ChildItem "$Root\agent\*.py" -Exclude test_* | Copy-Item -Destination "$Files\agent"
-@{ host_url = 'http://192.168.56.1:8000'; token = [IO.File]::ReadAllText($TokenFile).Trim() } |
+# The fake internet's certificate authority, for the VM to trust (made once, kept like the token).
+$Python = Join-Path $Root 'host\.venv\Scripts\python.exe'
+& $Python (Join-Path $Root 'host\fakenet.py') make-ca | Out-Null
+$Ca = Join-Path $Data 'fakenet\ca.crt'
+if (Test-Path $Ca) { Copy-Item $Ca "$Files\fakenet-ca.crt" } else { Write-Warning 'No fake internet certificate: HTTPS will show server names only.' }
+@{ host_url = 'http://192.168.56.1:8000'; token = [IO.File]::ReadAllText($TokenFile).Trim(); sysmon_service = 'SvcHelper64' } |
     ConvertTo-Json | Set-Content "$Files\agent\config.json" -Encoding UTF8
 
 Add-Type -TypeDefinition @'

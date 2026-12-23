@@ -7,3 +7,8 @@ foreach ($source in Get-ChildItem "$PSScriptRoot\source\*_*.cs") {
     if ($LASTEXITCODE) { throw "Could not build $($source.Name)" }
     Write-Host "Built $($source.BaseName).exe"
 }
+# The harmless program the fake internet sends when a sample downloads one.
+$standIn = Join-Path (Split-Path $PSScriptRoot) 'host\fake_files\second_stage.exe'
+& $csc /nologo /optimize "/out:$standIn" "$PSScriptRoot\stand-in\second_stage.cs"
+if ($LASTEXITCODE) { throw 'Could not build the stand-in program' }
+Write-Host "Built $standIn"

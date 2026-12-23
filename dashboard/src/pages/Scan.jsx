@@ -9,6 +9,7 @@ export default function Scan({ scanner }) {
   const [file, setFile] = useState(null);
   const [limit, setLimit] = useState(120);
   const [admin, setAdmin] = useState(false);
+  const [fakeInternet, setFakeInternet] = useState(true);
   const [over, setOver] = useState(false);
   const [sent, setSent] = useState(null); // upload progress 0–1 while sending
   const [error, setError] = useState(null);
@@ -28,7 +29,7 @@ export default function Scan({ scanner }) {
     setError(null);
     setSent(0);
     try {
-      location.hash = `/scan/${await startScan(file, limit, admin, setSent)}`;
+      location.hash = `/scan/${await startScan(file, limit, admin, fakeInternet, setSent)}`;
     } catch (problem) {
       setError(problem.message);
       setSent(null);
@@ -81,6 +82,17 @@ export default function Scan({ scanner }) {
           {sent != null ? `Sending ${Math.round(sent * 100)}%` : scanner?.busy ? "A scan is running" : "Start scan"}
         </button>
       </div>
+      <label className="admin-switch">
+        <input type="checkbox" checked={fakeInternet} disabled={sent != null} onChange={(e) => setFakeInternet(e.target.checked)} />
+        <span>
+          <strong>Fake internet</strong>
+          <span className="muted small">
+            {fakeInternet
+              ? "On: the program believes it is online. Every server it contacts is answered by the sandbox and recorded; nothing leaves your PC."
+              : "Off: the VM has no network. A program that needs the internet may stop early."}
+          </span>
+        </span>
+      </label>
       <label className={`admin-switch ${admin ? "on" : ""}`}>
         <input type="checkbox" checked={admin} disabled={sent != null} onChange={(e) => setAdmin(e.target.checked)} />
         <span>

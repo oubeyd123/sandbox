@@ -64,6 +64,11 @@ class ApiTest(unittest.TestCase):
             self.assertIs(task["as_admin"], as_admin)
             self.db.finish(a["id"], "ended", "finished", {})
 
+    def test_vm_cannot_send_fake_internet_events(self):
+        analysis_id = self.hello()
+        for kind in ("fake_http", "fake_dns", "fake_tls", "fake_tcp"):  # only this PC writes those
+            self.assertEqual(self.post(analysis_id, [ev(kind)]).status_code, 422, kind)
+
     def test_hello_is_limited(self):
         self.hello()
         self.assertEqual(self.agent.post("/agent/hello", json={}).status_code, 429)

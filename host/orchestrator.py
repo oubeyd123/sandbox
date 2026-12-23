@@ -32,18 +32,19 @@ class AnalysisFailed(Exception):
 
 class Orchestrator:
     def __init__(self, db, live, use_vm=True, headless=False, keep_vm=False, snapshot=config.SNAPSHOT,
-                 vm=vm_module, say=print):
+                 vm=vm_module, say=print, fakenet=None):
         self.db, self.live, self.vm = db, live, vm
+        self.fakenet = fakenet  # FakeInternet, or None: the VM then has no network at all
         self.use_vm, self.headless, self.keep_vm, self.snapshot = use_vm, headless, keep_vm, snapshot
         self.say = say
         self.stop_requested = False
 
-    async def analyze(self, sample, timeout, test_folder, boot_timeout=600, as_admin=False):
+    async def analyze(self, sample, timeout, test_folder, boot_timeout=600, as_admin=False, fake_net=True):
         """Run one analysis and return (analysis id, report paths)."""
-        analysis_id = self.prepare(sample, timeout, test_folder, as_admin=as_admin)
+        analysis_id = self.prepare(sample, timeout, test_folder, as_admin=as_admin, fake_net=fake_net)
         return analysis_id, await self.run(analysis_id, timeout, boot_timeout)
 
-    def prepare(self, sample, timeout, test_folder, name=None, as_admin=False):
+    def prepare(self, sample, timeout, test_folder, name=None, as_admin=False, fake_net=True):
         """Keep a copy of the sample and open its analysis. Returns the analysis id."""
         sample = Path(sample)
         name = name or sample.name
@@ -57,17 +58,27 @@ class Orchestrator:
         self.db.fail_unfinished("Interrupted: a new analysis started")
         # "preparing" until the VM is reset, so an agent of the old VM cannot take the task.
         analysis = self.db.create_analysis(name, sha256, len(content), timeout, test_folder, str(stored),
-                                           status="preparing", as_admin=as_admin)
+                                           status="preparing", as_admin=as_admin, fake_net=fake_net)
         analysis_id = analysis["id"]
         rights = "administrator" if as_admin else "normal user"
-        self.say(f"Analysis {analysis_id}: {name}, SHA-256 {sha256}, runs as {rights}")
+        self.say(f"Analysis {analysis_id}: {name}, SHA-256 {sha256}, runs as {rights}, "
+                 f"fake internet {'on' if fake_net else 'off'}")
         self.db.log_step(analysis_id, "sample_received", file=name, sha256=sha256, size=len(content), rights=rights)
         return analysis_id
 
     async def run(self, analysis_id, timeout, boot_timeout=600):
         """Everything after prepare(). Returns the report paths."""
         self.stop_requested = False
+        fake = self.fakenet if self.fakenet and self.db.get_analysis(analysis_id).get("fake_net", 1) else None
         try:
+            if fake:
+                problems = await asyncio.to_thread(fake.start, analysis_id)
+                self.db.log_step(analysis_id, "fake_internet_started", address=fake.host,
+                                 problems="; ".join(problems) or None)
+                if problems:
+                    self.say("Fake internet: some ports could not be used: " + "; ".join(problems))
+            else:
+                self.db.log_step(analysis_id, "fake_internet_off")
             await self._reset(analysis_id, "before")
             await self._wait_for_agent(analysis_id, boot_timeout)
             end_reason, detail = await self._watch(analysis_id, timeout)
@@ -78,6 +89,8 @@ class Orchestrator:
             self.db.finish(analysis_id, "failed", "failed", None, str(error))
             self.say(f"Analysis {analysis_id} failed: {error}")
         finally:
+            if fake:
+                self.db.log_step(analysis_id, "fake_internet_stopped", **await asyncio.to_thread(fake.stop))
             self.live.publish(analysis_id, {"type": "analysis", "analysis": self.db.get_analysis(analysis_id)})
             if not self.keep_vm:
                 try:

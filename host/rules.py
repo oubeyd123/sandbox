@@ -60,15 +60,26 @@ RULES = {r.id: r for r in [
          "Started a thread inside another process to hide its code there."),
     Rule("tampering", "Tampering with the monitoring", HIGH, "T1562.002",
          "Tried to stop Sysmon, the sandbox agent or Windows event logging, or to clear the logs."),
+    Rule("run_download", "Runs what it downloaded", HIGH, "T1105",
+         "Started a program it had just downloaded (the fake internet gave it a harmless stand-in)."),
+    Rule("exfil", "Sends test-folder files away", HIGH, "T1041",
+         "Sent a file of the test folder to a server (caught by the fake internet)."),
     Rule("mass_modify", "Mass modification in the test folder", MEDIUM, "T1565.001",
          "Rewrote many files of the test folder."),
     Rule("ransom_note", "Possible ransom note", MEDIUM, None,
          "Created a file whose name looks like a ransom note in the test folder."),
     Rule("exe_dropped", "Executable dropped", MEDIUM, None,
          "Wrote a program or script into AppData or Temp (PyInstaller's own unpacking excluded)."),
+    Rule("download", "Downloads a program", MEDIUM, "T1105",
+         "Downloaded a program or script from the internet."),
+    Rule("upload", "Uploads data", MEDIUM, None,
+         "Sent more than 10 KB to a server."),
     # Information only: harmless programs do these too, so they never change the verdict.
     Rule("shell", "Shell started", INFO, "T1059", "Started a command shell."),
     Rule("network", "Network attempt", INFO, None, "Looked up a domain or connected to an internet address."),
+    Rule("vm_check", "Checks for a VM or sandbox", INFO, "T1497.001",
+         "Ran a command that looks for VirtualBox, VMware or another VM. If it then does nothing, "
+         "it may be hiding what it really does."),
     Rule("folder_changes", "Changes in the test folder", INFO, None,
          "Created, changed, renamed or deleted a few files of the test folder."),
 ]}
@@ -90,10 +101,21 @@ TAMPER_CMD = re.compile(
     r"|\bwevtutil(\.exe)?\s+(cl|clear-log)\b|\bwevtutil(\.exe)?\s+(sl|set-log)\b.*/e:false"
     r"|\b(Clear|Remove|Limit)-EventLog\b"
     r"|\bauditpol(\.exe)?\b.*(/clear|/remove|:disable)"
-    r"|\b(taskkill|Stop-Process|kill)\b.*\bpythonw?\b"
-    r"|\bschtasks(\.exe)?\b.*/(end|delete|change)\b.*SandboxAgent"
-    r"|\b(Stop|Unregister|Disable)-ScheduledTask\b.*SandboxAgent"
-    r"|\b(Stop|Set|Suspend)-Service\b.*\bsysmon", re.I)
+    r"|\b(sc|net)(\.exe)?\s+(stop|delete|config|pause)\s+\"?svchelper"
+    r"|\bsvchelper(64)?(\.exe)?\b.*\s-u\b"
+    r"|\b(taskkill|Stop-Process|kill)\b.*\b(pythonw?|updatehelper)\b"
+    r"|\bschtasks(\.exe)?\b.*/(end|delete|change)\b.*(SandboxAgent|UpdateHelper)"
+    r"|\b(Stop|Unregister|Disable)-ScheduledTask\b.*(SandboxAgent|UpdateHelper)"
+    r"|\b(Stop|Set|Suspend)-Service\b.*\b(sysmon|svchelper)", re.I)
+# Commands that look for a VM or sandbox by name. Only names: a harmless program may well ask
+# for the computer model, but it has no reason to look for "VirtualBox".
+VM_CHECK = re.compile(
+    r"vbox|virtualbox|vmware|vmtoolsd|qemu|innotek|xenservice|sandboxie|ven_80ee|ven_15ad"
+    r"|08[-:]00[-:]27", re.I)
+FAKE_KINDS = {"fake_dns", "fake_http", "fake_tls", "fake_tcp"}
+UPLOAD_BYTES = 10_240
+PORT_SECONDS = 300  # a Sysmon connection and a fake-internet request with the same port, this close
+EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 # Commands that start a program without being its parent. The group is the command it will run.
 LAUNCH_CMDS = [re.compile(p, re.I) for p in (
     r"\bprocess\s+call\s+create\s+(.+)$",                          # wmic
@@ -186,6 +208,11 @@ class Engine:
         self.launches = []    # (command key, event id): commands the tree asked something else to run
         self.written = {}     # lower-case path → event id: programs and scripts the tree wrote
         self.sensor_events = []  # sensor_status events: Sysmon stopped, logs cleared
+        self.ports = {}       # source port → [(process, time)] from Sysmon's connection events
+        self.waiting = {}     # source port → fake-internet events whose process is not known yet
+        self.downloads = {}   # SHA-256 → event id: programs the fake internet gave the tree
+        self.vm_checks = []   # event ids of the tree's VM checks
+        self.fake_events = {}  # event id → fake-internet event
         self.last_ts = None
 
     # ---- processes -------------------------------------------------------------------------
@@ -201,7 +228,8 @@ class Engine:
         proc = {"key": key, "pid": event["pid"], "ppid": event["ppid"], "name": base_name(event["image"]),
                 "image": event["image"], "parent": parent, "children": [], "new": not data.get("snapshot"),
                 "scope": False, "via": None, "start_id": event["id"], "started": event["ts"],
-                "end_id": None, "ended": None, "command_line": data.get("command_line")}
+                "end_id": None, "ended": None, "command_line": data.get("command_line"),
+                "hashes": (data.get("hashes") or "").lower()}
         self.procs[key] = proc
         if parent in self.procs:
             self.procs[parent]["children"].append(key)
@@ -229,6 +257,9 @@ class Engine:
         for path, event_id in self.written.items():
             if (proc["image"] or "").lower() == path or path in lower:
                 return f"started from a file the tree wrote (#{event_id})"
+        for digest, event_id in self.downloads.items():
+            if digest in proc["hashes"]:
+                return f"started from a program the tree downloaded (#{event_id})"
         if parent and parent["name"] == "wmiprvse.exe" and any(not p["ended"] for p in self.tree()):
             return "started through WMI while the tree was running"
         return None
@@ -277,10 +308,11 @@ class Engine:
         for event in events:
             self.last_ts = event.get("ts") or self.last_ts
             files_touched |= event["kind"] in FILE_KINDS
-            for rule_id in self._check(event):
+            for found in self._check(event):
+                rule_id, evidence = found if isinstance(found, tuple) else (found, event["id"])
                 ids = self.matches.setdefault(rule_id, [])
-                if len(ids) < MAX_EVIDENCE and event["id"] not in ids:
-                    ids.append(event["id"])
+                if len(ids) < MAX_EVIDENCE and evidence not in ids:
+                    ids.append(evidence)
                     changed.add(rule_id)
         if files_touched:
             changed |= self._folder_rules()
@@ -316,12 +348,28 @@ class Engine:
         if kind == "fs_change":
             self.changes.append(event)
             return
+        if kind in FAKE_KINDS:
+            self.fake_events[event["id"]] = event
+            if kind == "fake_dns":
+                return  # asked by Windows' DNS service for a program; Sysmon's dns_query names the program
+            port = data.get("src_port")
+            proc = self._port_owner(port, event)
+            if proc is None:
+                self.waiting.setdefault(port, []).append(event)
+                return
+            yield from self._fake(event, proc)
+            return
         if kind == "process_start":
             proc, parent = self._start(event)
             self._attribute(event, proc)
             if not proc["scope"]:
                 return
             command = data.get("command_line") or ""
+            if VM_CHECK.search(command):
+                self.vm_checks.append(event["id"])
+                yield "vm_check"
+            if any(digest in proc["hashes"] for digest in self.downloads):
+                yield "run_download"
             for pattern in LAUNCH_CMDS:
                 for found in pattern.finditer(command):
                     self._note_launch(found.group(1), event["id"])
@@ -355,6 +403,11 @@ class Engine:
             return
         proc = self.process_of(event)
         self._attribute(event, proc)
+        if kind == "net_connect" and proc and data.get("src_port") is not None:
+            self.ports.setdefault(data["src_port"], []).append((proc, when(event)))
+            for waiting in self.waiting.pop(data["src_port"], []):
+                for rule_id in self._fake(waiting, proc):
+                    yield rule_id, waiting["id"]
         if kind in ("file_access", "file_create", "file_delete") and self._in_folder(data.get("path")):
             self.accesses.setdefault((data.get("path") or "").lower(), []).append(event)
         if not proc or not proc["scope"]:
@@ -382,6 +435,46 @@ class Engine:
             yield "network"
         if kind == "net_connect" and data.get("initiated", True) and is_internet(data.get("dst_ip")):
             yield "network"
+
+    # ---- the fake internet --------------------------------------------------------------------
+
+    def _port_owner(self, port, event):
+        """The process whose Sysmon connection used this source port closest in time, or None."""
+        moment, best, best_gap = when(event), None, None
+        for proc, seen in self.ports.get(port, ()):
+            gap = abs((moment - seen).total_seconds()) if moment and seen else PORT_SECONDS
+            if gap <= PORT_SECONDS and (best_gap is None or gap < best_gap):
+                best, best_gap = proc, gap
+        return best
+
+    def _fake(self, event, proc):
+        """Rules for one fake-internet request whose process is known."""
+        self._attribute(event, proc)
+        if not proc["scope"]:
+            return
+        data, kind = event["data"], event["kind"]
+        yield "network"
+        if kind == "fake_http":
+            if data.get("served") in ("program", "script"):
+                self.downloads[data.get("served_sha256")] = event["id"]
+                yield "download"
+            if (data.get("method") or "").upper() in ("POST", "PUT") and (data.get("body_size") or 0) > UPLOAD_BYTES:
+                yield "upload"
+        if kind == "fake_tcp" and (data.get("size") or 0) > UPLOAD_BYTES:
+            yield "upload"
+        sent = {data.get("body_sha256"), data.get("sha256")} | set((data.get("part_sha256") or "").split(","))
+        folder = {(b["data"].get("sha256") or "").lower() for b in self.baseline} - {"", EMPTY_SHA256}
+        if sent & folder:
+            yield "exfil"
+
+    def requests(self):
+        """Fake-internet requests, each with its process when known: for the report."""
+        result = []
+        for key in sorted(self.fake_events):
+            event = self.fake_events[key]
+            proc = self.procs.get(self.owner.get(event["id"]))
+            result.append({"event": event, "process": proc, "in_tree": bool(self.in_tree.get(event["id"]))})
+        return result
 
     # ---- the test folder ---------------------------------------------------------------------
 
@@ -496,6 +589,8 @@ class Engine:
                  "security_log_cleared": "the Windows Security log was cleared",
                  "agent_accessed": "a process of the sample opened the sandbox agent with rights to read "
                                    "its memory or stop it",
+                 "fake_internet_limit": "the sample made more requests to the fake internet than the "
+                                        "sandbox keeps; the rest were answered but not recorded",
                  "events_limit_reached": "the VM sent more events than the sandbox keeps for one analysis; "
                                          "the rest were dropped"}
         return [f"{texts.get(e['data'].get('what'), e['data'].get('what') or 'a sensor problem')} "

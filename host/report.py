@@ -23,7 +23,9 @@ from db import Database
 VERDICT_TEXT = {"malicious": "MALICIOUS", "suspicious": "SUSPICIOUS", "clean": "NO THREAT DETECTED",
                 "inconclusive": "NO VERDICT (the analysis did not complete)"}
 SOURCE = {"file_access": "Security", "fs_change": "watcher", "baseline_file": "agent",
-          "sample_start": "agent", "sample_exit": "agent", "sample_error": "agent"}
+          "sample_start": "agent", "sample_exit": "agent", "sample_error": "agent",
+          "fake_dns": "fake internet", "fake_http": "fake internet", "fake_tls": "fake internet",
+          "fake_tcp": "fake internet"}
 TIMELINE_LIMIT = 2000  # rows in report.md; report.json has them all
 
 
@@ -40,7 +42,9 @@ def final_verdict(engine, analysis):
     verdict = engine.verdict()
     failed = analysis.get("end_reason") == "failed" or analysis.get("status") == "failed"
     disturbed = bool(monitoring_problems(engine, analysis))
-    return "inconclusive" if (failed or disturbed) and verdict == "clean" else verdict
+    # It looked for a VM and then did nothing we could see: maybe because it found one.
+    evasive = bool(engine.vm_checks)
+    return "inconclusive" if (failed or disturbed or evasive) and verdict == "clean" else verdict
 
 
 def network_activity(engine, events):
@@ -66,7 +70,38 @@ def network_activity(engine, events):
             row["targets"].append(target)
         if len(row["event_ids"]) < 10:
             row["event_ids"].append(e["id"])
-    return {"sample": mine, "others": sorted(others.values(), key=lambda r: -(r["dns"] + r["connections"]))}
+    requests, other_requests, lookups = [], {}, 0
+    for item in engine.requests():
+        e, proc = item["event"], item["process"]
+        if e["kind"] == "fake_dns":
+            lookups += 1
+            continue
+        if not item["in_tree"]:
+            name = proc["name"] if proc else "not known"
+            other_requests[name] = other_requests.get(name, 0) + 1
+            continue
+        requests.append({"event_id": e["id"], "ts": e["ts"], "process": proc["name"], "pid": proc["pid"],
+                         **request_summary(e)})
+    return {"sample": mine, "others": sorted(others.values(), key=lambda r: -(r["dns"] + r["connections"])),
+            "fake_internet": {"requests": requests, "other_requests": other_requests, "dns_answered": lookups}}
+
+
+def request_summary(event):
+    """What one fake-internet request was: type, target, what was sent, what it got back."""
+    d = event["data"]
+    match event["kind"]:
+        case "fake_http":
+            sent = f"{d.get('method')} {d.get('body_size') or 0} bytes"
+            got = {"program": "a program (harmless stand-in)", "script": "a script (harmless stand-in)",
+                   "connectivity check": "Windows' internet check", "page": "a web page"}.get(d.get("served"), "")
+            return {"type": d.get("scheme") or "http", "target": f"{d.get('host')}{d.get('path')}", "sent": sent,
+                    "got": got, "user_agent": d.get("user_agent"), "excerpt": d.get("body_excerpt")}
+        case "fake_tls":
+            return {"type": "tls", "target": d.get("sni") or f"port {d.get('port')}", "sent": "TLS hello",
+                    "got": f"handshake {d.get('handshake')}", "user_agent": None, "excerpt": None}
+        case _:
+            return {"type": "tcp", "target": f"port {d.get('port')}", "sent": f"{d.get('size') or 0} bytes",
+                    "got": "", "user_agent": None, "excerpt": d.get("excerpt")}
 
 
 def event_ref(event):
@@ -108,6 +143,11 @@ def describe(event):
             return f"sample PID {event['pid']} exited with code {d.get('exit_code')}"
         case "sample_error":
             return f"agent could not start the sample: {d.get('error')}"
+        case "fake_dns":
+            return f"fake internet answered the DNS query {d.get('query')} ({d.get('type')}) with {d.get('answer') or 'no address'}"
+        case "fake_http" | "fake_tls" | "fake_tcp":
+            s = request_summary(event)
+            return f"fake internet: {s['type'].upper()} {s['target']}, sent {s['sent']}" + (f", got {s['got']}" if s["got"] else "")
     return event["kind"]
 
 
@@ -192,9 +232,10 @@ def build(db, analysis_id):
         "analysis": {**{k: analysis.get(k) for k in ("id", "file_name", "sha256", "size", "status", "timeout_s",
                                                       "test_folder", "created_at", "started_at", "ended_at",
                                                       "end_reason", "error")},
-                     "as_admin": bool(analysis.get("as_admin"))},
+                     "as_admin": bool(analysis.get("as_admin")), "fake_net": bool(analysis.get("fake_net", 1))},
         "verdict": verdict,
-        "reasons": reasons(verdict, findings, counted, outside, analysis, end_detail, engine),
+        "reasons": reasons(verdict, findings, counted, outside, {**analysis, "fake_started": any(
+            s["step"] == "fake_internet_started" for s in db.get_steps(analysis_id))}, end_detail, engine),
         "run": {"end_reason": analysis.get("end_reason"), **end_detail,
                 "rights": next((e["data"].get("rights") for e in events if e["kind"] == "sample_start"), None)},
         "findings": findings,
@@ -260,6 +301,21 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
         lines.append(f"MONITORING DISTURBED: {problem}. Events after that may be missing.")
     if problems and verdict == "inconclusive":
         lines.append("So no rule matching is not proof of harmlessness: the verdict is inconclusive.")
+    if engine.vm_checks:
+        refs = ", ".join(f"#{i}" for i in engine.vm_checks[:8])
+        if verdict == "inconclusive" and not problems and analysis.get("end_reason") != "failed":
+            lines.append(f"EVASION SUSPECTED: the sample looked for a VM ({refs}) and then did nothing a rule "
+                         "matched. It may have recognized the sandbox and hidden its behaviour, so the verdict is "
+                         "inconclusive, not clean.")
+        else:
+            lines.append(f"The sample looked for a VM ({refs}).")
+    fake_answers = sum(1 for e in engine.fake_events.values() if e["kind"] == "fake_dns")
+    if analysis.get("fake_started") and engine.root and not fake_answers and analysis.get("end_reason") != "failed":
+        lines.append("The fake internet answered no domain lookup at all. If the sample uses the network, check "
+                     "that the VM's DNS points to this PC (host\\finish-snapshot.ps1 sets it).")
+    if not analysis.get("fake_net", 1):
+        lines.append("The fake internet was off: the VM had no network, so a program that needs one may have "
+                     "stopped early.")
     return lines
 
 
@@ -305,6 +361,13 @@ def markdown(r):
     else:
         rights = "administrator, as asked"
     add(f"| Sample's rights in the VM | {rights} |")
+    fake = r["network"]["fake_internet"]
+    if a.get("fake_net", True):
+        add(f"| Fake internet | on: {fake['dns_answered']} DNS answers, "
+            f"{len(fake['requests'])} request(s) by the sample's tree, "
+            f"{sum(fake['other_requests'].values())} by other programs |")
+    else:
+        add("| Fake internet | off: the VM had no network |")
     end = {"finished": f"program ended after {run.get('elapsed_s')} s (before the time limit)",
            "timeout": f"time limit reached after {run.get('elapsed_s')} s, program still running",
            "failed": "analysis failed"}.get(a["end_reason"], a["end_reason"] or a["status"])
@@ -371,6 +434,19 @@ def markdown(r):
                 f"{code(n['target'])} | {md(result)} |")
     else:
         add("No DNS query or connection by the sample's tree was recorded.")
+    if net["fake_internet"]["requests"]:
+        add("\nRequests the fake internet answered for the sample's tree (nothing left the VM network):\n")
+        add("| Event | Time (UTC) | Process | Type | Target | Sent | Got |\n|---|---|---|---|---|---|---|")
+        for q in net["fake_internet"]["requests"]:
+            add(f"| #{q['event_id']} | {md(q['ts'])} | {md(q['process'])} PID {q['pid']} | {q['type']} | "
+                f"{code(q['target'])} | {md(q['sent'])} | {md(q['got'])} |")
+        for q in net["fake_internet"]["requests"]:
+            if q["excerpt"]:
+                add(f"\nStart of what #{q['event_id']} sent:\n\n```text\n"
+                    + q["excerpt"][:1000].replace("`", "'") + "\n```")
+    if net["fake_internet"]["other_requests"]:
+        add("\nFake-internet requests not attributed to the sample: " + "; ".join(
+            f"{md(name)}: {count}" for name, count in net["fake_internet"]["other_requests"].items()) + ".")
     if net["others"]:
         add("\nNot attributed to the sample: " + "; ".join(
             f"{md(rules.base_name(o['image']))} PID {o['pid']} ({o['dns']} DNS, {o['connections']} connections)"

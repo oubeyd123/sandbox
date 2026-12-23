@@ -16,16 +16,31 @@ import uvicorn
 import agent_api
 import config
 import dashboard_api
+import fakenet
 import live
+import rules
 from db import Database
 from orchestrator import Orchestrator
 from scanner import Scanner
 
 
-def build(db_path, dashboard_port=config.DASHBOARD_PORT, scans=None):
+def event_store(db, broadcaster, detector):
+    """Saves events written on this PC (the fake internet) exactly like events from the agent."""
+    def store(analysis_id, events):
+        stored = db.add_events(analysis_id, events)
+        if stored:
+            broadcaster.publish(analysis_id, {"type": "events", "events": stored})
+            found = detector.feed(analysis_id, stored)
+            if found:
+                broadcaster.publish(analysis_id, {"type": "detections", **found})
+    return store
+
+
+def build(db_path, dashboard_port=config.DASHBOARD_PORT, scans=None, agent_host=config.AGENT_API_HOST):
     """Returns (agent app, dashboard app, database, broadcaster).
 
     scans: options for the Orchestrator, to let the dashboard start scans.
+    The fake internet is on agent_app.state.fake_internet, for an Orchestrator made elsewhere.
     """
     try:
         token = config.AGENT_TOKEN_FILE.read_text(encoding="ascii").strip()
@@ -37,11 +52,18 @@ def build(db_path, dashboard_port=config.DASHBOARD_PORT, scans=None):
     db.end_monitoring()  # sessions from an earlier run cannot receive events any more
     db.fail_unfinished("Interrupted: the sandbox was closed during the analysis")
     broadcaster = live.Broadcaster()
+    detector = rules.Detector(db)
+    fake = fakenet.FakeInternet(event_store(db, broadcaster, detector), host=agent_host)
+    if not fake.certs.make_ca():
+        print("Fake internet: OpenSSL not found (it comes with Git for Windows), so HTTPS will only "
+              "show server names.", flush=True)
     scanner = None
     if scans is not None:
-        scanner = Scanner(Orchestrator(db, broadcaster, say=lambda text: print(text, flush=True), **scans))
-    return (agent_api.create_app(db, broadcaster, token),
-            dashboard_api.create_app(db, broadcaster, scanner, dashboard_port), db, broadcaster)
+        scanner = Scanner(Orchestrator(db, broadcaster, say=lambda text: print(text, flush=True),
+                                       fakenet=fake, **scans))
+    agent_app = agent_api.create_app(db, broadcaster, token, detector)
+    agent_app.state.fake_internet = fake
+    return agent_app, dashboard_api.create_app(db, broadcaster, scanner, dashboard_port), db, broadcaster
 
 
 def check_free(host, port, what):
@@ -85,7 +107,7 @@ def main():
     check_free(args.agent_host, args.agent_port, "agent API")
     check_free("127.0.0.1", args.dashboard_port, "dashboard")
     agent_app, dashboard_app, _, _ = build(
-        args.db, args.dashboard_port, {"use_vm": not args.no_vm, "headless": args.headless})
+        args.db, args.dashboard_port, {"use_vm": not args.no_vm, "headless": args.headless}, args.agent_host)
     try:
         asyncio.run(serve(agent_app, dashboard_app, args.agent_host, args.agent_port,
                           args.dashboard_port))

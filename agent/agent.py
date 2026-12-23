@@ -28,7 +28,8 @@ RETRY_SECONDS = 2
 BATCH = 500  # events per POST, well under the host's 1 MB limit
 MAX_PENDING = 20_000  # while the host is unreachable; the oldest are dropped first
 READ_SECONDS = 2  # reading one log per round, so a flood of events never stops the sending
-SAMPLES = r"C:\Users\Public\Samples"  # where the agent saves the sample before running it
+SAMPLES = r"C:\Users\Public\Downloads"  # where the agent saves the sample; a usual place to run things from
+SYSMON_SERVICE = "Sysmon64"  # replaced by config.json's sysmon_service (prepare-snapshot renames Sysmon)
 
 
 class SessionGone(Exception):
@@ -103,8 +104,8 @@ def running_processes():
 class SensorCheck:
     """Reports once each time Sysmon stops or starts running again."""
 
-    def __init__(self, service="Sysmon64"):
-        self.service, self.running, self.checked = service, True, time.monotonic()
+    def __init__(self, service=None):
+        self.service, self.running, self.checked = service or SYSMON_SERVICE, True, time.monotonic()
 
     def __call__(self):
         if time.monotonic() - self.checked < 5:
@@ -163,6 +164,7 @@ def stream(session, host_url, analysis_id, task=None):
     url = f"{host_url}/agent/tasks/{analysis_id}/events"
     pending = []
     sensors = SensorCheck()
+    mouse = collector.Mouse()
     psutil.cpu_percent(interval=None)  # the first reading is meaningless
     failing_since = None
     watcher = process = audit = None
@@ -197,6 +199,8 @@ def stream(session, host_url, analysis_id, task=None):
         if watcher:
             pending += watcher.drain()
         pending += sensors()
+        if process:
+            mouse()  # many samples wait for signs of a user before doing anything
         if process and process.poll() is not None:
             pending.append(collector.event("sample_exit", process.pid, exit_code=process.returncode))
             process = None
@@ -221,7 +225,9 @@ def main():
     )
     logging.info("Agent started")
     # utf-8-sig: Windows PowerShell writes a byte order mark
+    global SYSMON_SERVICE
     config = json.loads((FOLDER / "config.json").read_text(encoding="utf-8-sig"))
+    SYSMON_SERVICE = config.get("sysmon_service") or SYSMON_SERVICE
     session = requests.Session()
     session.trust_env = False  # ignore proxy settings, which a sample could change
     session.headers["X-Agent-Token"] = config["token"]

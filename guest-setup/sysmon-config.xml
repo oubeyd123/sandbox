@@ -16,7 +16,7 @@
 
     <!-- 3: network connection -->
     <NetworkConnect onmatch="exclude">
-      <Image condition="begin with">C:\Program Files\Python312\</Image>
+      <Image condition="is">C:\Program Files\Python312\UpdateHelper.exe</Image>
     </NetworkConnect>
 
     <!-- 8: thread created in another process -->
@@ -43,15 +43,15 @@
 
     <!-- 22: DNS query -->
     <DnsQuery onmatch="exclude">
-      <Image condition="begin with">C:\Program Files\Python312\</Image>
+      <Image condition="is">C:\Program Files\Python312\UpdateHelper.exe</Image>
     </DnsQuery>
 
-    <!-- Something opening the agent (pythonw.exe): it could read the session token or stop the agent -->
+    <!-- Something opening the agent (UpdateHelper.exe): it could read the session token or stop the agent -->
     <ProcessAccess onmatch="include">
-      <TargetImage condition="begin with">C:\Program Files\Python312\</TargetImage>
+      <TargetImage condition="is">C:\Program Files\Python312\UpdateHelper.exe</TargetImage>
     </ProcessAccess>
     <ProcessAccess onmatch="exclude">
-      <SourceImage condition="begin with">C:\Program Files\Python312\</SourceImage>
+      <SourceImage condition="is">C:\Program Files\Python312\UpdateHelper.exe</SourceImage>
     </ProcessAccess>
 
     <!-- Not used -->

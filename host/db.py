@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS steps (
 """
 # Columns added after the first version; added to an older database when it is opened.
 NEW_COLUMNS = {"test_folder": "TEXT", "sample_file": "TEXT", "end_reason": "TEXT", "end_detail": "TEXT",
-               "as_admin": "INTEGER NOT NULL DEFAULT 0"}
+               "as_admin": "INTEGER NOT NULL DEFAULT 0", "fake_net": "INTEGER NOT NULL DEFAULT 1"}
 
 LIVE_MONITOR = "Live monitor"  # file_name of a session with no sample
 
@@ -155,12 +155,13 @@ class Database:
     # Analyses of a sample: preparing (VM being reset) → waiting (VM starting) → running (agent has the task) → ended / failed.
 
     def create_analysis(self, file_name, sha256, size, timeout_s, test_folder, sample_file,
-                        status="waiting", as_admin=False):
+                        status="waiting", as_admin=False, fake_net=True):
         with self._lock, self._conn:
             cursor = self._conn.execute(
                 "INSERT INTO analyses (file_name, sha256, size, status, timeout_s, created_at, "
-                "test_folder, sample_file, as_admin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (file_name, sha256, size, status, timeout_s, now(), test_folder, sample_file, int(bool(as_admin))))
+                "test_folder, sample_file, as_admin, fake_net) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (file_name, sha256, size, status, timeout_s, now(), test_folder, sample_file, int(bool(as_admin)),
+                 int(bool(fake_net))))
         return self.get_analysis(cursor.lastrowid)
 
     def fail_unfinished(self, error):

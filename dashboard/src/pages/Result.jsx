@@ -129,9 +129,26 @@ function Files({ report }) {
 }
 
 function Network({ report }) {
-  const { sample, others } = report.network;
+  const { sample, others, fake_internet: fake } = report.network;
   return (
     <>
+      {report.analysis.fake_net && (
+        <section className="card block">
+          <h3>Requests answered by the fake internet</h3>
+          <Table head={["Event", "Time", "Type", "Target", "Sent", "Got", "Process"]}
+            empty="This program sent no request to the fake internet."
+            rows={fake.requests.map((q) => [
+              <Ref id={q.event_id} />, clock(q.ts), q.type.toUpperCase(),
+              <strong className="mono" title={q.excerpt || ""}>{q.target}</strong>, q.sent, q.got,
+              <Proc name={q.process} pid={q.pid} />,
+            ])} />
+          <p className="muted small note">
+            {fake.dns_answered} domain lookups answered. Hover a target to see the start of what was sent.
+            {Object.keys(fake.other_requests).length > 0 &&
+              ` Other programs: ${Object.entries(fake.other_requests).map(([n, c]) => `${n} ${c}`).join(", ")}.`}
+          </p>
+        </section>
+      )}
       <section className="card block">
         <h3>By this program</h3>
         <Table head={["Event", "Time", "Type", "Destination", "Result", "Process"]}
@@ -142,7 +159,11 @@ function Network({ report }) {
             n.type === "dns" ? n.answer || <span className="bad-text">No answer</span> : `${(n.protocol || "").toUpperCase()} ${n.host || ""}`,
             <Proc name={n.process} pid={n.pid} />,
           ])} />
-        <p className="muted small note">The VM has no internet, so lookups normally get no answer, and a connection that cannot leave the VM may not be recorded.</p>
+        <p className="muted small note">
+          {report.analysis.fake_net
+            ? "Lookups are answered by the fake internet. A connection to an address written into the program (no lookup) is recorded here, but its content is not."
+            : "The fake internet was off, so lookups get no answer, and a connection that cannot leave the VM may not be recorded."}
+        </p>
       </section>
       <section className="card block">
         <h3>By Windows and other programs</h3>
@@ -199,7 +220,7 @@ function Reset({ report }) {
 const TABS = [
   ["summary", "Summary", Summary, () => null],
   ["files", "Files", Files, (r) => r.test_folder.changes.length],
-  ["network", "Network", Network, (r) => r.network.sample.length],
+  ["network", "Network", Network, (r) => r.network.sample.length + r.network.fake_internet.requests.length],
   ["timeline", "Timeline", Timeline, (r) => r.timeline.length],
   ["reset", "VM reset", Reset, () => null],
 ];
@@ -227,6 +248,7 @@ export default function Result({ id }) {
             Scan {a.id} · {new Date(a.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} · {fileSize(a.size)}
             {a.end_reason === "finished" && ` · ended by itself after ${run.elapsed_s} s`}
             {` · ran as ${run.rights || (a.as_admin ? "administrator" : "normal user")}`}
+            {` · fake internet ${a.fake_net ? "on" : "off"}`}
           </p>
           <p className="mono muted small sha">SHA-256 {a.sha256}</p>
         </div>
