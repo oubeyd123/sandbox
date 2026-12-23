@@ -1,0 +1,434 @@
+"""The analysis report: report.json (complete) and report.md (to read).
+
+Built only from what is stored in the database, so it can be rebuilt at any time and comes
+out the same:
+
+    .venv\\Scripts\\python report.py 12
+
+Every statement points to event ids: "#123" is the event's id in the sandbox database, and
+"Sysmon 4567" or "Security 890" is the record id of the Windows event it came from.
+"""
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+import config
+import rules
+from db import Database
+
+VERDICT_TEXT = {"malicious": "MALICIOUS", "suspicious": "SUSPICIOUS", "clean": "NO THREAT DETECTED",
+                "inconclusive": "NO VERDICT (the analysis did not complete)"}
+SOURCE = {"file_access": "Security", "fs_change": "watcher", "baseline_file": "agent",
+          "sample_start": "agent", "sample_exit": "agent", "sample_error": "agent"}
+TIMELINE_LIMIT = 2000  # rows in report.md; report.json has them all
+
+
+def monitoring_problems(engine, analysis):
+    """Why the observation may have missed things: sensors stopped, logs cleared, agent silent."""
+    detail = analysis.get("end_detail") or {}
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    return list(detail.get("monitoring_problems") or []) + engine.sensor_problems()
+
+
+def final_verdict(engine, analysis):
+    """The rules' verdict, except that a failed or disturbed analysis never counts as clean."""
+    verdict = engine.verdict()
+    failed = analysis.get("end_reason") == "failed" or analysis.get("status") == "failed"
+    disturbed = bool(monitoring_problems(engine, analysis))
+    return "inconclusive" if (failed or disturbed) and verdict == "clean" else verdict
+
+
+def network_activity(engine, events):
+    """DNS queries and connections: each one of the sample's tree, and the rest per process."""
+    mine, others = [], {}
+    for e in events:
+        if e["kind"] not in ("dns_query", "net_connect"):
+            continue
+        d = e["data"]
+        dns = e["kind"] == "dns_query"
+        target = d.get("query") if dns else f"{d.get('dst_ip')}:{d.get('dst_port')}"
+        if engine.in_tree.get(e["id"]):
+            mine.append({"event_id": e["id"], "ts": e["ts"], "type": "dns" if dns else "connection",
+                         "process": rules.base_name(e["image"]), "pid": e["pid"], "target": target,
+                         "protocol": None if dns else d.get("protocol"),
+                         "host": None if dns else d.get("dst_host") or None,
+                         "answer": (d.get("results") or None) if dns else None})
+            continue
+        row = others.setdefault((e["pid"], e["image"]), {
+            "pid": e["pid"], "image": e["image"], "dns": 0, "connections": 0, "targets": [], "event_ids": []})
+        row["dns" if dns else "connections"] += 1
+        if target not in row["targets"] and len(row["targets"]) < 10:
+            row["targets"].append(target)
+        if len(row["event_ids"]) < 10:
+            row["event_ids"].append(e["id"])
+    return {"sample": mine, "others": sorted(others.values(), key=lambda r: -(r["dns"] + r["connections"]))}
+
+
+def event_ref(event):
+    """'#123 (Sysmon 4567)': the sandbox id and the Windows record behind it."""
+    record = (event.get("data") or {}).get("record_id")
+    source = SOURCE.get(event["kind"], "Sysmon")
+    return f"#{event['id']} ({source} {record})" if record else f"#{event['id']} ({source})"
+
+
+def describe(event):
+    d = event.get("data") or {}
+    match event["kind"]:
+        case "process_start":
+            return f"started {rules.base_name(event['image'])} (PID {event['pid']}, parent PID {event['ppid']}): {d.get('command_line') or ''}"
+        case "process_end":
+            return f"{rules.base_name(event['image'])} (PID {event['pid']}) ended"
+        case "file_create":
+            return f"created {d.get('path')}"
+        case "file_delete":
+            return f"deleted {d.get('path')}"
+        case "fs_change":
+            if d.get("action") == "renamed":
+                return f"renamed {d.get('old_path')} → {d.get('path')}"
+            return f"{d.get('action')} {d.get('path')}"
+        case "file_access":
+            return f"{d.get('access')} access to {d.get('path')}"
+        case "reg_key" | "reg_value":
+            value = f" = {d['value']}" if d.get("value") else ""
+            return f"{d.get('action')} {d.get('key')}{value}"
+        case "net_connect":
+            return f"{d.get('protocol')} connection to {d.get('dst_ip')}:{d.get('dst_port')}"
+        case "dns_query":
+            return f"DNS query {d.get('query')}"
+        case "remote_thread":
+            return f"thread created in {rules.base_name(d.get('target_image'))} (PID {d.get('target_pid')})"
+        case "sample_start":
+            return f"agent started the sample {event['image']} as PID {event['pid']} in {d.get('workdir')}"
+        case "sample_exit":
+            return f"sample PID {event['pid']} exited with code {d.get('exit_code')}"
+        case "sample_error":
+            return f"agent could not start the sample: {d.get('error')}"
+    return event["kind"]
+
+
+def baseline_digest(events):
+    """One SHA-256 over the test folder's listing (path, size, hash) before the sample ran.
+
+    The same value in two analyses shows that both started from the same folder contents,
+    whatever the previous sample did to it.
+    """
+    lines = sorted(f"{e['data'].get('path', '').lower()}|{e['data'].get('size')}|{e['data'].get('sha256')}"
+                   for e in events if e["kind"] == "baseline_file")
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest() if lines else None, len(lines)
+
+
+def build(db, analysis_id):
+    analysis = db.get_analysis(analysis_id)
+    if not analysis:
+        raise KeyError(f"No analysis {analysis_id}")
+    events = db.get_events(analysis_id)
+    by_id = {e["id"]: e for e in events}
+    engine = rules.Engine(sample_mode=bool(analysis.get("sha256")))
+    engine.test_folder = analysis.get("test_folder")
+    engine.feed(events)
+    verdict = final_verdict(engine, analysis)
+
+    # The process tree, from the root down.
+    tree = []
+
+    def walk(key, depth):
+        proc = engine.procs[key]
+        tree.append({"depth": depth, "pid": proc["pid"], "ppid": proc["ppid"], "name": proc["name"],
+                     "image": proc["image"], "command_line": proc["command_line"], "via": proc["via"],
+                     "started": proc["started"], "start_event": proc["start_id"],
+                     "ended": proc["ended"], "end_event": proc["end_id"], "guid": key})
+        for child in proc["children"]:
+            if engine.procs[child]["scope"]:
+                walk(child, depth + 1)
+
+    if engine.root:
+        walk(engine.root, 0)
+    for proc in engine.tree():  # joined by injection: not below the root
+        if proc["via"] and proc["via"].startswith("injected") and all(t["guid"] != proc["key"] for t in tree):
+            walk(proc["key"], 0)
+
+    changes = engine.folder_changes()
+    counted = {"sample": 0, "outside": 0, "unknown": 0}
+    for change in changes:
+        counted[change["attribution"]] += 1
+    groups, outside_ids = rules.outside_activity(engine)
+    outside = []
+    for ((pid, image), action), count in sorted(groups.items(), key=lambda g: -g[1]):
+        proc = engine.procs.get(engine.by_pid.get(pid))
+        outside.append({"pid": pid, "image": image, "action": action, "count": count,
+                        "event_ids": outside_ids[(pid, image)][:20],
+                        "parent_pid": proc["ppid"] if proc else None,
+                        "link_to_sample": "none: not a descendant of the sample and no injection from its tree"})
+
+    findings = []
+    for rule_id, ids in engine.matches.items():
+        rule = rules.RULES[rule_id]
+        procs = sorted({(engine.procs[engine.owner[i]]["name"], engine.procs[engine.owner[i]]["pid"])
+                        for i in ids if i in engine.owner and engine.owner[i] in engine.procs},
+                       key=lambda p: (p[1] or 0))
+        findings.append({"rule": rule_id, "title": rule.title, "severity": rule.severity, "mitre": rule.mitre,
+                         "why": rule.why, "event_ids": ids,
+                         "pids": [p for _, p in procs],
+                         "events": [event_ref(by_id[i]) for i in ids if i in by_id],
+                         "processes": [f"{n} (PID {p})" for n, p in procs]})
+    findings.sort(key=lambda f: (rules.SEVERITY_ORDER[f["severity"]], list(rules.RULES).index(f["rule"])))
+
+    tree_events = [e for e in events if e["kind"] != "metrics" and engine.in_tree.get(e["id"])]
+    sample_events = [e for e in events if e["kind"] in ("sample_start", "sample_exit", "sample_error")]
+    change_ids = {c["event_id"] for c in changes if c["attribution"] == "sample"}
+    timeline = sorted(tree_events + sample_events + [by_id[i] for i in change_ids],
+                      key=lambda e: (e["ts"] or "", e["id"]))
+    digest, file_count = baseline_digest(events)
+    previous = db.previous_analysis(analysis_id)
+    previous_digest = baseline_digest(db.get_events(previous["id"]))[0] if previous else None
+    end_detail = json.loads(analysis["end_detail"]) if analysis.get("end_detail") else {}
+
+    return {
+        "analysis": {**{k: analysis.get(k) for k in ("id", "file_name", "sha256", "size", "status", "timeout_s",
+                                                      "test_folder", "created_at", "started_at", "ended_at",
+                                                      "end_reason", "error")},
+                     "as_admin": bool(analysis.get("as_admin"))},
+        "verdict": verdict,
+        "reasons": reasons(verdict, findings, counted, outside, analysis, end_detail, engine),
+        "run": {"end_reason": analysis.get("end_reason"), **end_detail,
+                "rights": next((e["data"].get("rights") for e in events if e["kind"] == "sample_start"), None)},
+        "findings": findings,
+        "process_tree": tree,
+        "test_folder": {"path": analysis.get("test_folder"), "files_before": file_count,
+                        "baseline_sha256": digest, "changes": changes, "counts_by_attribution": counted},
+        "outside_activity": outside,
+        "network": network_activity(engine, events),
+        "reset_proof": {"steps": db.get_steps(analysis_id),
+                        "previous_analysis": previous["id"] if previous else None,
+                        "previous_baseline_sha256": previous_digest,
+                        "same_folder_as_previous": (digest == previous_digest) if previous_digest and digest else None},
+        "timeline": [{"ref": event_ref(e), "id": e["id"], "ts": e["ts"], "kind": e["kind"], "pid": e["pid"],
+                      "process": rules.base_name(e["image"]), "what": describe(e)} for e in timeline],
+        "event_count": len(events),
+    }
+
+
+def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
+    """The verdict's argument, one sentence per point, each with its evidence."""
+    lines = []
+    tree = engine.tree()
+    if not engine.root:
+        lines.append("The sample's process was never seen starting, so nothing could be attributed to it.")
+    else:
+        lines.append(f"The sample's tree has {len(tree)} process(es): "
+                     + ", ".join(f"{p['name']} (PID {p['pid']})" for p in tree) + ".")
+    serious = [f for f in findings if f["severity"] != rules.INFO]
+    for f in serious:
+        lines.append(f"{f['severity'].upper()}: {f['title']}"
+                     + (f" ({f['mitre']})" if f["mitre"] else "") + f". {f['why']} "
+                     f"By {', '.join(f['processes']) or 'the sample'}; evidence {', '.join(f['events'][:8])}"
+                     + (" …" if len(f["events"]) > 8 else "") + ".")
+    if not serious:
+        lines.append("No high or medium rule matched any process of the sample's tree.")
+    for f in findings:
+        if f["severity"] == rules.INFO:
+            lines.append(f"Information only, not counted: {f['title'].lower()} by "
+                         f"{', '.join(f['processes']) or 'the sample'} ({', '.join(f['events'][:5])}).")
+    for o in outside:
+        lines.append(f"Not attributed to the sample: {o['count']} file(s) {o['action']} in the test folder by "
+                     f"{rules.base_name(o['image'])} (PID {o['pid']}), a process outside the sample's tree "
+                     f"(no parent link, no injection from the tree). Evidence #"
+                     + ", #".join(str(i) for i in o["event_ids"][:8]) + ".")
+    if counted["unknown"]:
+        lines.append(f"{counted['unknown']} change(s) in the test folder could not be tied to any process; "
+                     "they are listed but not counted.")
+    if analysis.get("end_reason") == "timeout":
+        names = ", ".join(f"{p['name']} (PID {p['pid']})" for p in end_detail.get("running_at_end", []))
+        lines.append(f"INCOMPLETE: the time limit of {end_detail.get('time_limit_s')} s ended the observation "
+                     f"before the program ended (still running: {names}). Behaviour after that was not observed, so the verdict "
+                     "covers the observed period only.")
+        if end_detail.get("events_missing"):
+            lines.append("EVENTS MISSING: Windows was still recording faster than the agent could read when the "
+                         "observation ended, so some late events are not in this report.")
+    elif analysis.get("end_reason") == "finished":
+        lines.append(f"COMPLETE: every process of the sample's tree ended after {end_detail.get('elapsed_s')} s, "
+                     "before the time limit.")
+    elif analysis.get("end_reason") == "failed":
+        lines.append(f"FAILED: {analysis.get('error')}")
+    problems = monitoring_problems(engine, {**analysis, "end_detail": end_detail})
+    for problem in problems:
+        lines.append(f"MONITORING DISTURBED: {problem}. Events after that may be missing.")
+    if problems and verdict == "inconclusive":
+        lines.append("So no rule matching is not proof of harmlessness: the verdict is inconclusive.")
+    return lines
+
+
+MD_SPECIAL = re.compile(r"([\\`*_\[\]<>|!~&#])")
+
+
+def md(text):
+    """Text from the VM, made inert in Markdown: no link, image, HTML or table break.
+
+    A crafted file name like ![x](\\\\server\\a.png) would otherwise make a Markdown viewer
+    contact that server when the report is opened, which can leak the PC's sign-in hash.
+    """
+    text = " ".join(str("" if text is None else text).split())
+    return MD_SPECIAL.sub(r"\\\1", text)
+
+
+def code(text):
+    """Text from the VM as inline code: shown as typed, never interpreted."""
+    text = " ".join(str("" if text is None else text).split()).replace("`", "'").replace("|", "\\|")
+    return f"`{text}`"
+
+
+def markdown(r):
+    a, out = r["analysis"], []
+    add = out.append
+    add(f"# Sandbox report — analysis {a['id']}: {md(a['file_name'])}\n")
+    add(f"**Verdict: {VERDICT_TEXT.get(r['verdict'], r['verdict'])}**"
+        + (" — observation incomplete (time limit reached)" if a["end_reason"] == "timeout" else "") + "\n")
+    add("## Why\n")
+    out += [f"- {md(line)}" for line in r["reasons"]]
+    add("\n## Sample\n")
+    add("| | |\n|---|---|")
+    add(f"| File | {code(a['file_name'])} |\n| SHA-256 | `{a['sha256']}` |\n| Size | {a['size']} bytes |")
+    add(f"| Test folder | `{a['test_folder']}` |\n| Time limit | {a['timeout_s']} s |")
+    run = r["run"]
+    asked = "administrator" if a.get("as_admin") else "normal user"
+    if run.get("rights") is None:
+        rights = f"{asked} asked; the agent did not say (an older agent always ran samples as administrator)"
+    elif run["rights"] != asked:
+        rights = f"{md(run['rights'])} (asked: {asked})"
+    elif asked == "normal user":
+        rights = "normal user: Administrators group denied, no privileges, Medium integrity level"
+    else:
+        rights = "administrator, as asked"
+    add(f"| Sample's rights in the VM | {rights} |")
+    end = {"finished": f"program ended after {run.get('elapsed_s')} s (before the time limit)",
+           "timeout": f"time limit reached after {run.get('elapsed_s')} s, program still running",
+           "failed": "analysis failed"}.get(a["end_reason"], a["end_reason"] or a["status"])
+    add(f"| End of observation | {end} |")
+    if run.get("running_at_end"):
+        add("| Still running at the end | " + ", ".join(
+            f"{md(p['name'])} PID {p['pid']} (started #{p['start_event']})" for p in run["running_at_end"]) + " |")
+    if run.get("root_exit_code") is not None:
+        add(f"| Exit code of the sample's first process | {run['root_exit_code']} |")
+    add(f"| Analysis times (UTC) | created {a['created_at']}, VM connected {a['started_at']}, ended {a['ended_at']} |")
+
+    add("\n## Findings\n")
+    if r["findings"]:
+        add("| Severity | Rule | MITRE | Processes | Evidence |\n|---|---|---|---|---|")
+        for f in r["findings"]:
+            evidence = ", ".join(f["events"][:6]) + (f" … ({len(f['events'])})" if len(f["events"]) > 6 else "")
+            add(f"| {f['severity']} | {f['title']} | {f['mitre'] or '–'} | {md(', '.join(f['processes'])) or '–'} | {evidence} |")
+    else:
+        add("None.")
+
+    add("\n## Process tree of the sample\n")
+    if r["process_tree"]:
+        add("```text")
+        for p in r["process_tree"]:
+            state = f"ended #{p['end_event']}" if p["end_event"] else "STILL RUNNING at the end"
+            via = "" if p["via"] in ("sample", "child") else f"  [{p['via']}]"
+            name = " ".join(str(p["name"]).split()).replace("`", "'")  # inside a code block: only ``` could end it
+            add(f"{'    ' * p['depth']}{name}  PID {p['pid']}  (parent {p['ppid']})  "
+                f"started #{p['start_event']}, {state}{via}")
+        add("```")
+    else:
+        add("The sample's process was not seen.")
+
+    tf = r["test_folder"]
+    add(f"\n## Test folder `{tf['path']}`\n")
+    add(f"{tf['files_before']} files before the run; listing hash `{tf['baseline_sha256']}`.")
+    c = tf["counts_by_attribution"]
+    add(f"{len(tf['changes'])} change(s): {c['sample']} by the sample's tree, {c['outside']} by other processes, "
+        f"{c['unknown']} by an unidentified process.\n")
+    if tf["changes"]:
+        add("| Event | Time (UTC) | Change | Process | Attributed to | Evidence |\n|---|---|---|---|---|---|")
+        for ch in tf["changes"]:
+            what = (f"renamed {code(ch['old_path'])} → {code(ch['path'])}" if ch["action"] == "renamed"
+                    else f"{md(ch['action'])} {code(ch['path'])}")
+            proc = f"{md(rules.base_name(ch['image']))} PID {ch['pid']}" if ch["pid"] is not None else "?"
+            label = {"sample": "sample's tree", "outside": "**outside the tree**", "unknown": "unknown"}[ch["attribution"]]
+            add(f"| #{ch['event_id']} | {ch['ts']} | {what} | {proc} | {label} | "
+                f"{'#' + str(ch['evidence_id']) if ch['evidence_id'] else '–'} |")
+
+    if r["outside_activity"]:
+        add("\n## Activity in the VM not attributed to the sample\n")
+        add("| Process | Parent PID | Action | Count | Link to the sample | Events |\n|---|---|---|---|---|---|")
+        for o in r["outside_activity"]:
+            add(f"| {md(rules.base_name(o['image']))} PID {o['pid']} | {o['parent_pid']} | {md(o['action'])} | {o['count']} | "
+                f"{md(o['link_to_sample'])} | " + ", ".join(f"#{i}" for i in o["event_ids"][:8]) + " |")
+
+    net = r["network"]
+    add("\n## Network\n")
+    if net["sample"]:
+        add("| Event | Time (UTC) | Process | Type | Target | Result |\n|---|---|---|---|---|---|")
+        for n in net["sample"]:
+            result = (n["answer"] or "no answer") if n["type"] == "dns" else (n["protocol"] or "")
+            add(f"| #{n['event_id']} | {md(n['ts'])} | {md(n['process'])} PID {n['pid']} | {n['type']} | "
+                f"{code(n['target'])} | {md(result)} |")
+    else:
+        add("No DNS query or connection by the sample's tree was recorded.")
+    if net["others"]:
+        add("\nNot attributed to the sample: " + "; ".join(
+            f"{md(rules.base_name(o['image']))} PID {o['pid']} ({o['dns']} DNS, {o['connections']} connections)"
+            for o in net["others"]) + ".")
+
+    add("\n## Timeline of the sample's tree\n")
+    add("| Event | Time (UTC) | Process | What |\n|---|---|---|---|")
+    for row in r["timeline"][:TIMELINE_LIMIT]:
+        add(f"| {row['ref']} | {md(row['ts'])} | {md(row['process'])} {row['pid'] if row['pid'] is not None else ''} | "
+            f"{md(row['what'])} |")
+    if len(r["timeline"]) > TIMELINE_LIMIT:
+        add(f"\nFirst {TIMELINE_LIMIT} of {len(r['timeline'])} rows; report.json has them all.")
+
+    rp = r["reset_proof"]
+    add("\n## VM reset (proof of a clean start)\n")
+    add("| Time (UTC) | Step | Details |\n|---|---|---|")
+    for step in rp["steps"]:
+        d = step["detail"]
+        keys = ("state", "current_snapshot", "current_snapshot_uuid", "seconds", "pid", "reason", "error",
+                "computer", "elapsed_s", "headless")
+        detail = md(", ".join(f"{k}={d[k]}" for k in keys if k in d and d[k] is not None))
+        add(f"| {md(step['ts'])} | {step['step']} | {detail} |")
+    if rp["previous_analysis"]:
+        same = {True: "identical", False: "DIFFERENT", None: "not comparable"}[rp["same_folder_as_previous"]]
+        add(f"\nTest folder listing compared with analysis {rp['previous_analysis']}: **{same}** "
+            f"(`{rp['previous_baseline_sha256']}`).")
+
+    add(f"\n---\nBuilt from {r['event_count']} stored events. Rebuild with "
+        f"`python report.py {a['id']}`; the result is the same.")
+    return "\n".join(out) + "\n"
+
+
+def report_folder(db, analysis_id):
+    """Reports live next to the database they come from: data/reports/<id> for the real one."""
+    base = config.DATA if db.path == ":memory:" else Path(db.path).resolve().parent
+    return base / "reports" / str(analysis_id)
+
+
+def write(db, analysis_id, folder=None):
+    folder = folder or report_folder(db, analysis_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    r = build(db, analysis_id)
+    (folder / "report.json").write_text(json.dumps(r, indent=1, ensure_ascii=False), encoding="utf-8")
+    (folder / "report.md").write_text(markdown(r), encoding="utf-8")
+    return {"json": folder / "report.json", "markdown": folder / "report.md"}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Rebuild an analysis report from the database")
+    parser.add_argument("analysis_id", type=int)
+    parser.add_argument("--db", default=str(config.DB_FILE))
+    args = parser.parse_args()
+    try:
+        paths = write(Database(args.db), args.analysis_id)
+    except KeyError as error:
+        sys.exit(str(error))
+    print(paths["markdown"])
+
+
+if __name__ == "__main__":
+    main()

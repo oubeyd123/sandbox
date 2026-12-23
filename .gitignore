@@ -1,0 +1,6 @@
+host/data/
+__pycache__/
+.venv/
+node_modules/
+dashboard/dist/
+samples/*.exe

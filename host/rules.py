@@ -1,0 +1,584 @@
+"""Process tree, attribution and detection rules.
+
+The one principle: an event seen in the VM is not necessarily caused by the sample.
+Only events of the sample's process tree count toward the verdict:
+  - the root is the process the agent started (its PID comes from the agent itself);
+  - every process the root or its descendants start joins the tree (Sysmon parent links,
+    by process GUID, so a reused PID is never confused with an old process);
+  - a process outside the tree joins it only with evidence: the tree injected a thread into it.
+  - a process the tree started indirectly also joins: one started through WMI while the tree
+    runs, or one whose program or command line the tree wrote or named first (a dropped file,
+    schtasks /tr, sc binPath=, wmic process call create, a service or Run key value).
+    These are the usual ways to start a process without being its parent.
+Everything else is "outside the tree" (or "unknown" when no process could be identified)
+and is reported, but never counted against the sample.
+
+Without a task (live monitor mode) there is no sample PID; then any program started from
+the desktop (explorer.exe) is treated as a root.
+
+Every value here comes from the VM and is untrusted: rules only compare text.
+"""
+
+import ipaddress
+import re
+import threading
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime
+
+HIGH, MEDIUM, INFO = "high", "medium", "info"
+MAX_EVIDENCE = 50  # event ids kept per rule; the first ones are the interesting ones
+MATCH_SECONDS = 5  # a folder change and the audit event that names its process: max time apart
+# "Mass" activity in the test folder: at least MASS_COUNT files, or at least MASS_MIN files that
+# are also MASS_SHARE of the folder's files. Harmless samples touch a few files; incidents touch many.
+MASS_COUNT, MASS_MIN, MASS_SHARE = 10, 3, 0.5
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    title: str
+    severity: str
+    mitre: str | None
+    why: str  # one line for the dashboard and the report
+
+
+RULES = {r.id: r for r in [
+    Rule("mass_rename", "Mass renaming in the test folder", HIGH, "T1486",
+         "Renamed many files of the test folder, as ransomware does when it encrypts them."),
+    Rule("mass_delete", "Mass deletion in the test folder", HIGH, "T1485",
+         "Deleted many files of the test folder."),
+    Rule("run_key", "Run key persistence", HIGH, "T1547.001",
+         "Added itself to a Run key, so it starts again at every login."),
+    Rule("scheduled_task", "Scheduled task created", HIGH, "T1053.005",
+         "Created a scheduled task, a common way to run again later."),
+    Rule("shadow_delete", "Shadow copies deleted", HIGH, "T1490",
+         "Deleted Windows backups (shadow copies), as ransomware does."),
+    Rule("defender", "Defender tampering", HIGH, "T1562.001",
+         "Changed Microsoft Defender settings to weaken it."),
+    Rule("injection", "Code injection", HIGH, "T1055",
+         "Started a thread inside another process to hide its code there."),
+    Rule("tampering", "Tampering with the monitoring", HIGH, "T1562.002",
+         "Tried to stop Sysmon, the sandbox agent or Windows event logging, or to clear the logs."),
+    Rule("mass_modify", "Mass modification in the test folder", MEDIUM, "T1565.001",
+         "Rewrote many files of the test folder."),
+    Rule("ransom_note", "Possible ransom note", MEDIUM, None,
+         "Created a file whose name looks like a ransom note in the test folder."),
+    Rule("exe_dropped", "Executable dropped", MEDIUM, None,
+         "Wrote a program or script into AppData or Temp (PyInstaller's own unpacking excluded)."),
+    # Information only: harmless programs do these too, so they never change the verdict.
+    Rule("shell", "Shell started", INFO, "T1059", "Started a command shell."),
+    Rule("network", "Network attempt", INFO, None, "Looked up a domain or connected to an internet address."),
+    Rule("folder_changes", "Changes in the test folder", INFO, None,
+         "Created, changed, renamed or deleted a few files of the test folder."),
+]}
+
+SHELLS = {"cmd.exe", "powershell.exe", "pwsh.exe"}
+RUN_KEY = re.compile(r"\\CurrentVersion\\Run(Once)?(Ex)?\\", re.I)
+DEFENDER_KEY = re.compile(r"\\(Policies\\)?Microsoft\\Windows Defender\\", re.I)
+DEFENDER_CMD = re.compile(r"\b(Set|Add)-MpPreference\b|\bsc(\.exe)?\s+(stop|config|delete)\s+WinDefend\b", re.I)
+SCHTASKS_CMD = re.compile(r"[/-]create\b", re.I)
+TASK_CMD = re.compile(r"\bRegister-ScheduledTask\b", re.I)
+SHADOW_CMD = re.compile(
+    r"vssadmin(\.exe)?\b.*\bdelete\s+shadows"
+    r"|wmic(\.exe)?\b.*\bshadowcopy\b.*\bdelete"
+    r"|win32_shadowcopy\b.*\b(delete|remove)", re.I)
+TAMPER_CMD = re.compile(
+    r"\b(sc|net)(\.exe)?\s+(stop|delete|config|pause)\s+\"?sysmon"
+    r"|\bsysmon(64)?(\.exe)?\b.*\s-u\b"
+    r"|\bfltmc(\.exe)?\s+(unload|detach)\b"
+    r"|\bwevtutil(\.exe)?\s+(cl|clear-log)\b|\bwevtutil(\.exe)?\s+(sl|set-log)\b.*/e:false"
+    r"|\b(Clear|Remove|Limit)-EventLog\b"
+    r"|\bauditpol(\.exe)?\b.*(/clear|/remove|:disable)"
+    r"|\b(taskkill|Stop-Process|kill)\b.*\bpythonw?\b"
+    r"|\bschtasks(\.exe)?\b.*/(end|delete|change)\b.*SandboxAgent"
+    r"|\b(Stop|Unregister|Disable)-ScheduledTask\b.*SandboxAgent"
+    r"|\b(Stop|Set|Suspend)-Service\b.*\bsysmon", re.I)
+# Commands that start a program without being its parent. The group is the command it will run.
+LAUNCH_CMDS = [re.compile(p, re.I) for p in (
+    r"\bprocess\s+call\s+create\s+(.+)$",                          # wmic
+    r"(?:^|\s)[/-]tr\s+(\"[^\"]+\"|'[^']+'|\S+)",                     # schtasks /create /tr
+    r"\bbinpath=\s*(\"[^\"]+\"|\S+)",                                # sc create
+    r"\bWin32_Process\b[^\"']{0,200}?\bCreate\b[^\"']{0,200}?(\"[^\"]+\"|'[^']+')",  # PowerShell WMI
+    r"\b(?:New-ScheduledTaskAction|New-Service)\b.*?-(?:Execute|BinaryPathName)\s+(\"[^\"]+\"|'[^']+'|\S+)",
+)]
+SERVICE_IMAGE = re.compile(r"\\Services\\[^\\]+\\ImagePath$", re.I)
+LAUNCHABLE = re.compile(r"\.(exe|scr|com|bat|cmd|ps1|vbs|js|hta)$", re.I)
+DROPPED = re.compile(r"\.(exe|dll|scr|ps1|bat|cmd|vbs|js)$", re.I)
+DROP_FOLDER = re.compile(r"\\(AppData|Temp)\\", re.I)
+PYINSTALLER = re.compile(r"\\_MEI\d+\\", re.I)  # where a one-file PyInstaller program unpacks itself
+RANSOM_NOTE = re.compile(r"(readme|read_me|decrypt|ransom|recover|restore|how.?to|instruction)[^\\]*\.(txt|html?|hta)$", re.I)
+LOCAL_NETS = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+    "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
+    "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8")]
+FILE_KINDS = {"fs_change", "file_access", "file_create", "file_delete", "baseline_file", "sample_start"}
+
+
+def command_key(text):
+    """A command line in one form: program name without folder and .exe, lower case, no quotes.
+
+    So 'cmd /c x.bat' and '"C:\\Windows\\system32\\cmd.exe" /c x.bat' compare equal.
+    """
+    text = (text or "").strip()
+    match = re.match(r'"([^"]*)"\s*(.*)', text, re.S) or re.match(r"(\S*)\s*(.*)", text, re.S)
+    program, rest = match.groups()
+    program = base_name(program)
+    if program.endswith(".exe"):
+        program = program[:-4]
+    rest = " ".join(rest.replace('"', " ").replace("'", " ").lower().split())
+    return f"{program} {rest}".strip()
+
+
+def base_name(path):
+    return re.split(r"[\\/]", path or "")[-1].lower()
+
+
+def when(event):
+    try:
+        return datetime.fromisoformat((event.get("ts") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def is_internet(address):
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return not any(ip in net for net in LOCAL_NETS if net.version == ip.version)
+
+
+def verdict_of(rule_ids):
+    severities = {RULES[r].severity for r in rule_ids if r in RULES}
+    if HIGH in severities:
+        return "malicious"
+    if MEDIUM in severities:
+        return "suspicious"
+    return "clean"
+
+
+def is_mass(count, folder_files):
+    return count >= MASS_COUNT or (count >= MASS_MIN and count >= MASS_SHARE * max(folder_files, 1))
+
+
+class Engine:
+    """Rule state for one analysis. Feed it events in id order; it remembers the processes."""
+
+    def __init__(self, sample_mode=False):
+        self.sample_mode = sample_mode
+        self.sample_pid = None
+        self.sample_event = None
+        self.root = None
+        self.test_folder = None
+        self.procs = {}       # process key → dict
+        self.by_pid = {}      # pid → key of the newest process with that pid
+        self.owner = {}       # event id → process key, for events whose process is known
+        self.in_tree = {}     # event id → True if its process was in the sample's tree at that time
+        self.matches = {}     # rule id → [event ids]
+        self.baseline = []    # baseline_file events
+        self.changes = []     # fs_change events in the test folder
+        self.accesses = {}    # lower-case path → events that name the process behind a change to it
+        self.exits = []       # sample_exit events
+        self.errors = []      # sample_error events
+        self.launches = []    # (command key, event id): commands the tree asked something else to run
+        self.written = {}     # lower-case path → event id: programs and scripts the tree wrote
+        self.sensor_events = []  # sensor_status events: Sysmon stopped, logs cleared
+        self.last_ts = None
+
+    # ---- processes -------------------------------------------------------------------------
+
+    def _start(self, event):
+        data = event["data"]
+        key = data.get("guid") or f"pid-{event['pid']}-{event['id']}"
+        parent = data.get("parent_guid")
+        if parent not in self.procs:
+            parent = self.by_pid.get(event["ppid"])
+        if parent == key:
+            parent = None
+        proc = {"key": key, "pid": event["pid"], "ppid": event["ppid"], "name": base_name(event["image"]),
+                "image": event["image"], "parent": parent, "children": [], "new": not data.get("snapshot"),
+                "scope": False, "via": None, "start_id": event["id"], "started": event["ts"],
+                "end_id": None, "ended": None, "command_line": data.get("command_line")}
+        self.procs[key] = proc
+        if parent in self.procs:
+            self.procs[parent]["children"].append(key)
+        if event["pid"] is not None:
+            self.by_pid[event["pid"]] = key
+        parent_proc = self.procs.get(parent)
+        if proc["new"]:
+            if parent_proc and parent_proc["scope"]:
+                proc["scope"], proc["via"] = True, "child"
+            elif self._is_root(proc):
+                self._join(key, "sample")
+            elif self.root and self.sample_mode:
+                how = self._indirect_launch(proc, parent_proc)
+                if how:
+                    self._join(key, how)
+        return proc, parent_proc
+
+    def _indirect_launch(self, proc, parent):
+        """How the tree started this process without being its parent, or None."""
+        command = proc["command_line"] or proc["image"] or ""
+        key, lower = command_key(command), command.lower()
+        for wanted, event_id in self.launches:
+            if key == wanted or (" " in wanted and key.startswith(wanted + " ")) or (len(wanted) >= 16 and wanted in key):
+                return f"started for the tree by a command (#{event_id})"
+        for path, event_id in self.written.items():
+            if (proc["image"] or "").lower() == path or path in lower:
+                return f"started from a file the tree wrote (#{event_id})"
+        if parent and parent["name"] == "wmiprvse.exe" and any(not p["ended"] for p in self.tree()):
+            return "started through WMI while the tree was running"
+        return None
+
+    def _note_launch(self, text, event_id):
+        text = (text or "").strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+            text = text[1:-1]
+        key = command_key(text)
+        if key:
+            self.launches.append((key, event_id))
+
+    def _is_root(self, proc):
+        if self.sample_mode:
+            if self.root is None and self.sample_pid is not None and proc["pid"] == self.sample_pid:
+                self.root = proc["key"]
+                return True
+            return False
+        seen, parent = 0, self.procs.get(proc["parent"])
+        while parent and seen < 64:  # walk up; the limit stops a loop of bad parent links
+            if parent["name"] == "explorer.exe":
+                return True
+            parent, seen = self.procs.get(parent["parent"]), seen + 1
+        return False
+
+    def _join(self, key, via):
+        """Put a process and its known descendants into the sample's tree."""
+        stack, first = [key], True
+        while stack:
+            proc = self.procs[stack.pop()]
+            if proc["scope"]:
+                continue
+            proc["scope"], proc["via"] = True, via if first else "child"
+            first = False
+            stack += proc["children"]
+
+    def process_of(self, event):
+        return self.procs.get(self.by_pid.get(event.get("pid")))
+
+    # ---- feeding -----------------------------------------------------------------------------
+
+    def feed(self, events):
+        """Check a batch. Returns the ids of rules whose evidence changed."""
+        changed = set()
+        files_touched = False
+        for event in events:
+            self.last_ts = event.get("ts") or self.last_ts
+            files_touched |= event["kind"] in FILE_KINDS
+            for rule_id in self._check(event):
+                ids = self.matches.setdefault(rule_id, [])
+                if len(ids) < MAX_EVIDENCE and event["id"] not in ids:
+                    ids.append(event["id"])
+                    changed.add(rule_id)
+        if files_touched:
+            changed |= self._folder_rules()
+        return changed
+
+    def verdict(self):
+        return verdict_of(self.matches)
+
+    def _attribute(self, event, proc):
+        if proc:
+            self.owner[event["id"]] = proc["key"]
+            self.in_tree[event["id"]] = proc["scope"]
+
+    def _check(self, event):
+        kind, data = event["kind"], event.get("data") or {}
+        if kind == "sample_start":
+            self.sample_event, self.sample_pid = event, event.get("pid")
+            self.test_folder = data.get("workdir") or self.test_folder
+            for proc in self.procs.values():  # Sysmon's record came first: adopt it now
+                if self.root is None and proc["pid"] == self.sample_pid and proc["new"]:
+                    self.root = proc["key"]
+                    self._join(proc["key"], "sample")
+            return
+        if kind == "sample_exit":
+            self.exits.append(event)
+            return
+        if kind == "sample_error":
+            self.errors.append(event)
+            return
+        if kind == "baseline_file":
+            self.baseline.append(event)
+            return
+        if kind == "fs_change":
+            self.changes.append(event)
+            return
+        if kind == "process_start":
+            proc, parent = self._start(event)
+            self._attribute(event, proc)
+            if not proc["scope"]:
+                return
+            command = data.get("command_line") or ""
+            for pattern in LAUNCH_CMDS:
+                for found in pattern.finditer(command):
+                    self._note_launch(found.group(1), event["id"])
+            if TAMPER_CMD.search(command):
+                yield "tampering"
+            # A shell the sample starts, not the console the user ran the sample from.
+            if proc["name"] in SHELLS and parent and parent["scope"]:
+                yield "shell"
+            if (proc["name"] == "schtasks.exe" and SCHTASKS_CMD.search(command)) or TASK_CMD.search(command):
+                yield "scheduled_task"
+            if SHADOW_CMD.search(command):
+                yield "shadow_delete"
+            if DEFENDER_CMD.search(command):
+                yield "defender"
+            return
+        if kind == "sensor_status":
+            proc = self.process_of(event)
+            self._attribute(event, proc)
+            in_tree = bool(proc and proc["scope"])
+            # Windows' own processes open the agent too; only the sample's tree doing it counts.
+            if in_tree or data.get("what") != "agent_accessed":
+                self.sensor_events.append(event)
+            if in_tree:
+                yield "tampering"
+            return
+        if kind == "process_end":
+            proc = self.procs.get(data.get("guid")) or self.process_of(event)
+            if proc and not proc["ended"]:
+                proc["ended"], proc["end_id"] = event["ts"] or True, event["id"]
+            self._attribute(event, proc)
+            return
+        proc = self.process_of(event)
+        self._attribute(event, proc)
+        if kind in ("file_access", "file_create", "file_delete") and self._in_folder(data.get("path")):
+            self.accesses.setdefault((data.get("path") or "").lower(), []).append(event)
+        if not proc or not proc["scope"]:
+            return
+        if kind == "reg_value" and data.get("action") == "SetValue" and RUN_KEY.search(data.get("key") or ""):
+            yield "run_key"
+        if kind in ("reg_key", "reg_value") and DEFENDER_KEY.search(data.get("key") or ""):
+            yield "defender"
+        if kind == "reg_value" and data.get("action") == "SetValue":
+            key = data.get("key") or ""
+            if SERVICE_IMAGE.search(key) or RUN_KEY.search(key):
+                self._note_launch(data.get("value"), event["id"])
+        if kind == "file_create":
+            path = data.get("path") or ""
+            if DROPPED.search(path) and DROP_FOLDER.search(path) and not PYINSTALLER.search(path):
+                yield "exe_dropped"
+            if LAUNCHABLE.search(path) and not PYINSTALLER.search(path):
+                self.written[path.lower()] = event["id"]
+        if kind == "remote_thread" and data.get("target_pid") != event.get("pid"):
+            target = self.procs.get(self.by_pid.get(data.get("target_pid")))
+            if target and not target["scope"]:
+                self._join(target["key"], f"injected by {proc['name']} (PID {proc['pid']})")
+            yield "injection"
+        if kind == "dns_query" and data.get("query"):
+            yield "network"
+        if kind == "net_connect" and data.get("initiated", True) and is_internet(data.get("dst_ip")):
+            yield "network"
+
+    # ---- the test folder ---------------------------------------------------------------------
+
+    def _in_folder(self, path):
+        if not path:
+            return False
+        if not self.test_folder:
+            return False
+        return (path.lower() + "\\").startswith(self.test_folder.rstrip("\\").lower() + "\\")
+
+    def folder_changes(self):
+        """Every change in the test folder, with the process that made it, when one can be named.
+
+        The folder watcher gives the exact change but no process. The process comes from the
+        closest event within MATCH_SECONDS that names one: a Security 4663 audit event with the
+        right access on the same file (for a rename, on the old name), or Sysmon's file
+        created/deleted event.
+        """
+        folders = set()
+        for item in self.changes + self.baseline:
+            path = (item["data"].get("path") or "").lower()
+            while "\\" in path:
+                path = path.rsplit("\\", 1)[0]
+                folders.add(path)
+        result = []
+        for change in self.changes:
+            data = change["data"]
+            action = data.get("action")
+            path = data.get("path") or ""
+            if action in ("overflow", "watcher_error") or path.lower() in folders:
+                continue  # a folder's own "modified" just says something inside it changed
+            target = (data.get("old_path") if action == "renamed" else path) or ""
+            best, best_gap = None, None
+            moment = when(change)
+            for access in self.accesses.get(target.lower(), ()):  # only events on the same file
+                if not self._fits(action, access):
+                    continue
+                other = when(access)
+                gap = abs((other - moment).total_seconds()) if other and moment else None
+                if gap is None or gap > MATCH_SECONDS:
+                    continue
+                if best_gap is None or gap < best_gap:
+                    best, best_gap = access, gap
+            proc = self.procs.get(self.owner.get(best["id"])) if best else None
+            result.append({
+                "event_id": change["id"], "ts": change["ts"], "action": action, "path": path,
+                "old_path": data.get("old_path"), "evidence_id": best["id"] if best else None,
+                "pid": best["pid"] if best else None, "image": best["image"] if best else None,
+                "process": proc["key"] if proc else None,
+                "attribution": ("unknown" if not best else
+                                "sample" if self.in_tree.get(best["id"]) else "outside"),
+            })
+        return result
+
+    @staticmethod
+    def _fits(action, access):
+        kind, rights = access["kind"], set((access["data"].get("access") or "").split(","))
+        if action in ("renamed", "removed"):
+            return kind == "file_delete" or (kind == "file_access" and "delete" in rights)
+        if action == "added":
+            return kind == "file_create" or (kind == "file_access" and rights & {"write", "append"})
+        if action == "modified":
+            return kind == "file_create" or (kind == "file_access" and rights & {"write", "append", "write_attributes"})
+        return False
+
+    def _folder_rules(self):
+        mine = [c for c in self.folder_changes() if c["attribution"] == "sample"]
+        files = len(self.baseline)
+        by_action = {}
+        for change in mine:
+            by_action.setdefault(change["action"], {})
+            key = (change["old_path"] or change["path"]).lower()
+            by_action[change["action"]].setdefault(key, []).append(change)
+        found = {}
+
+        def evidence(groups):
+            ids = []
+            for group in groups.values():
+                for c in group:
+                    ids += [c["event_id"]] + ([c["evidence_id"]] if c["evidence_id"] else [])
+            return sorted(set(ids))[:MAX_EVIDENCE]
+
+        for action, rule in (("renamed", "mass_rename"), ("removed", "mass_delete"), ("modified", "mass_modify")):
+            groups = by_action.get(action, {})
+            if is_mass(len(groups), files):
+                found[rule] = evidence(groups)
+        notes = {k: v for k, v in by_action.get("added", {}).items() if RANSOM_NOTE.search(k)}
+        if notes:
+            found["ransom_note"] = evidence(notes)
+        if mine and not found:
+            found["folder_changes"] = sorted({c["event_id"] for c in mine})[:MAX_EVIDENCE]
+        changed = set()
+        for rule in ("mass_rename", "mass_delete", "mass_modify", "ransom_note", "folder_changes"):
+            if found.get(rule) != self.matches.get(rule):
+                changed.add(rule)
+                if rule in found:
+                    self.matches[rule] = found[rule]
+                else:
+                    self.matches.pop(rule, None)
+        return changed
+
+    # ---- end of the run ----------------------------------------------------------------------
+
+    def tree(self):
+        return [p for p in self.procs.values() if p["scope"]]
+
+    def sensor_problems(self):
+        """Sentences about the monitoring being disturbed, from the agent's sensor_status events."""
+        texts = {"sysmon_stopped": "Sysmon stopped running in the VM",
+                 "sysmon_state": "Sysmon's service changed state",
+                 "sysmon_config_changed": "Sysmon's settings were changed",
+                 "security_log_cleared": "the Windows Security log was cleared",
+                 "agent_accessed": "a process of the sample opened the sandbox agent with rights to read "
+                                   "its memory or stop it",
+                 "events_limit_reached": "the VM sent more events than the sandbox keeps for one analysis; "
+                                         "the rest were dropped"}
+        return [f"{texts.get(e['data'].get('what'), e['data'].get('what') or 'a sensor problem')} "
+                f"(#{e['id']}, {e['ts']})" for e in self.sensor_events]
+
+    def run_status(self):
+        """Has the sample finished? 'finished' needs the root seen and every tree process ended."""
+        tree = self.tree()
+        running = [p for p in tree if not p["ended"]]
+        if self.errors:
+            return {"state": "failed", "running": []}
+        if not self.root:
+            return {"state": "not_started" if not self.sample_event else "starting", "running": []}
+        return {"state": "running" if running else "finished", "running": running}
+
+
+class Detector:
+    """Runs the rules on each stored batch and keeps the database's detections and verdict current."""
+
+    def __init__(self, db):
+        self.db = db
+        self.engines = {}
+        self.lock = threading.Lock()
+
+    def forget(self, analysis_id):
+        with self.lock:
+            self.engines.pop(analysis_id, None)
+
+    def feed(self, analysis_id, stored):
+        """Returns the analysis' detections and verdict if they changed, else None."""
+        with self.lock:
+            engine = self.engines.get(analysis_id)
+            if engine is None:
+                # First batch since the host started: replay everything stored so far,
+                # which includes this batch.
+                engine = self.engines[analysis_id] = engine_for(self.db, analysis_id, replay=False)
+                changed = engine.feed(self.db.get_events(analysis_id))
+            else:
+                changed = engine.feed(stored)
+            if not changed:
+                return None
+            for rule_id in changed:
+                rule = RULES[rule_id]
+                if rule_id in engine.matches:
+                    self.db.save_detection(analysis_id, rule.id, rule.severity, rule.title, rule.mitre,
+                                           engine.matches[rule_id])
+                else:
+                    self.db.delete_detection(analysis_id, rule_id)
+            self.db.set_verdict(analysis_id, engine.verdict())
+            return {"detections": detections_for(self.db, analysis_id), "verdict": engine.verdict()}
+
+
+def engine_for(db, analysis_id, replay=True):
+    """A fresh engine for an analysis, fed with everything stored if replay is set."""
+    analysis = db.get_analysis(analysis_id) or {}
+    engine = Engine(sample_mode=bool(analysis.get("sha256")))
+    engine.test_folder = analysis.get("test_folder")
+    if replay:
+        engine.feed(db.get_events(analysis_id))
+    return engine
+
+
+SEVERITY_ORDER = {HIGH: 0, MEDIUM: 1, INFO: 2}
+
+
+def detections_for(db, analysis_id):
+    """Stored detections, worst first, with the rule's one-line explanation."""
+    order = list(RULES)
+    rows = db.get_detections(analysis_id)
+    for row in rows:
+        row["why"] = RULES[row["rule_id"]].why if row["rule_id"] in RULES else ""
+    return sorted(rows, key=lambda r: (SEVERITY_ORDER.get(r["severity"], 3),
+                                       order.index(r["rule_id"]) if r["rule_id"] in RULES else len(order)))
+
+
+def outside_activity(engine):
+    """Test-folder changes made by processes outside the sample's tree, grouped by process."""
+    groups = Counter()
+    ids = {}
+    for change in engine.folder_changes():
+        if change["attribution"] != "outside":
+            continue
+        key = (change["pid"], change["image"])
+        groups[(key, change["action"])] += 1
+        ids.setdefault(key, []).append(change["event_id"])
+    return groups, ids

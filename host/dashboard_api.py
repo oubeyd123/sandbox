@@ -1,0 +1,202 @@
+"""The API and WebSocket the browser uses. Listens on 127.0.0.1 only."""
+
+import asyncio
+import json
+import re
+import uuid
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+import config
+import report
+import rules
+import vm as vm_module
+from scanner import Busy
+
+DIST = Path(__file__).resolve().parent.parent / "dashboard" / "dist"
+
+
+class DashboardFiles(StaticFiles):
+    """Makes the browser check for a newer page, so an update is never hidden by its cache."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+MAX_SAMPLE = 200 * 1024 * 1024  # bytes
+UNFINISHED = {"preparing", "waiting", "running"}
+
+
+def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
+    """scanner=None: scans cannot be started from the browser (analyze.py runs its own)."""
+    # Pages allowed to open the WebSocket and to start scans: the built dashboard and the Vite
+    # dev server. Without this check, any website open in the browser could do both.
+    origins = {f"http://{host}:{p}" for host in ("127.0.0.1", "localhost") for p in (port, 5173)}
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    def analysis_or_404(analysis_id):
+        analysis = db.get_analysis(analysis_id)
+        if not analysis:
+            raise HTTPException(404)
+        return analysis
+
+    @app.get("/api/analyses")
+    def analyses():
+        return db.list_analyses()
+
+    @app.get("/api/analyses/{analysis_id}")
+    def analysis(analysis_id: int):
+        return analysis_or_404(analysis_id)
+
+    @app.get("/api/analyses/{analysis_id}/events")
+    def events(analysis_id: int):
+        analysis_or_404(analysis_id)
+        return db.get_events(analysis_id)
+
+    @app.get("/api/analyses/{analysis_id}/detections")
+    def detections(analysis_id: int):
+        analysis_or_404(analysis_id)
+        return rules.detections_for(db, analysis_id)
+
+    def own_page(request: Request):
+        if request.headers.get("origin") not in origins:
+            raise HTTPException(403)
+
+    def built_report(analysis_id):
+        analysis_or_404(analysis_id)
+        return report.build(db, analysis_id)
+
+    @app.get("/api/analyses/{analysis_id}/report")
+    def full_report(analysis_id: int):
+        return built_report(analysis_id)
+
+    @app.get("/api/analyses/{analysis_id}/report.{kind}")
+    def download(analysis_id: int, kind: str):
+        if kind not in ("md", "json"):
+            raise HTTPException(404)
+        built = built_report(analysis_id)
+        text = report.markdown(built) if kind == "md" else json.dumps(built, indent=1, ensure_ascii=False)
+        return Response(text, media_type="text/markdown" if kind == "md" else "application/json", headers={
+            "Content-Disposition": f'attachment; filename="report-{analysis_id}.{kind}"'})
+
+    @app.get("/api/analyses/{analysis_id}/progress")
+    def progress(analysis_id: int):
+        analysis = analysis_or_404(analysis_id)
+        mine = bool(scanner and scanner.current == analysis_id)
+        return {"analysis": analysis, "steps": db.get_steps(analysis_id), "can_stop": mine,
+                "done": not mine and analysis["status"] not in UNFINISHED}
+
+    @app.get("/api/scans")
+    def scans():
+        return db.list_scans()
+
+    @app.get("/api/scanner")
+    def scanner_state():
+        return {"enabled": scanner is not None, "busy": bool(scanner and scanner.busy),
+                "current": scanner.current if scanner else None, "default_timeout": config.TIME_LIMIT}
+
+    @app.get("/api/vm")
+    def vm_state():
+        if not scanner or not scanner.orchestrator.use_vm:
+            return {"ready": True, "state": None, "problems": []}
+        try:
+            return scanner.orchestrator.vm.readiness(scanner.orchestrator.snapshot)
+        except vm_module.VMError as error:
+            return {"ready": False, "state": None, "problems": [str(error)]}
+
+    @app.post("/api/scans", status_code=201, dependencies=[Depends(own_page)])
+    async def start_scan(request: Request, name: Annotated[str, Query(max_length=255)],
+                         timeout: Annotated[int, Query(ge=5, le=3600)] = config.TIME_LIMIT,
+                         admin: bool = False):
+        """The body is the .exe itself."""
+        if not scanner:
+            raise HTTPException(409, "Scans can only be started here when main.py runs the sandbox.")
+        name = re.sub(r"[^\w .()\[\]-]", "_", re.split(r"[\\/]", name)[-1]).strip()
+        if not name.lower().endswith(".exe"):
+            raise HTTPException(400, "Only .exe files can be analyzed.")
+        if scanner.busy:
+            raise HTTPException(409, "Another scan is running. Wait for it to end.")
+        uploads = config.DATA / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        path = uploads / f"{uuid.uuid4().hex}.bin"
+        try:
+            size = 0
+            with path.open("wb") as file:
+                async for chunk in request.stream():
+                    if size == 0 and chunk and not chunk.startswith(b"MZ"[:len(chunk)]):
+                        raise HTTPException(400, "This is not a Windows program, whatever its name says.")
+                    size += len(chunk)
+                    if size > MAX_SAMPLE:
+                        raise HTTPException(413, "The file is larger than 200 MB.")
+                    file.write(chunk)
+            if size < 64:
+                raise HTTPException(400, "The file is empty or not a Windows program.")
+            return {"id": await scanner.start(path, name, timeout, config.TEST_FOLDER, admin)}
+        except Busy:
+            raise HTTPException(409, "Another scan is running. Wait for it to end.") from None
+        finally:
+            path.unlink(missing_ok=True)
+
+    @app.post("/api/analyses/{analysis_id}/stop", status_code=204, dependencies=[Depends(own_page)])
+    async def stop(analysis_id: int):
+        if not scanner or not scanner.stop(analysis_id):
+            raise HTTPException(409, "This scan is not running.")
+        return Response(status_code=204)
+
+    @app.websocket("/ws/analyses/{analysis_id}")
+    async def stream(websocket: WebSocket, analysis_id: int):
+        if websocket.headers.get("origin") not in origins:
+            await websocket.close(code=1008)
+            return
+        analysis = db.get_analysis(analysis_id)
+        if not analysis:
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        # Subscribe before reading what is stored, so nothing falls in between.
+        queue = live.subscribe(analysis_id)
+        try:
+            stored = db.get_events(analysis_id)
+            await websocket.send_json({
+                "type": "snapshot", "analysis": analysis, "events": stored,
+                "detections": rules.detections_for(db, analysis_id)})
+            last_id = stored[-1]["id"] if stored else 0
+
+            async def forward():
+                nonlocal last_id
+                while True:
+                    message = await queue.get()
+                    if message["type"] == "events":
+                        fresh = [e for e in message["events"] if e["id"] > last_id]
+                        if not fresh:
+                            continue
+                        last_id = fresh[-1]["id"]
+                        message = {"type": "events", "events": fresh}
+                    await websocket.send_json(message)
+
+            async def until_closed():
+                while True:
+                    await websocket.receive_text()
+
+            tasks = [asyncio.create_task(forward()), asyncio.create_task(until_closed())]
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            for task in done:
+                if task.exception() and not isinstance(task.exception(), WebSocketDisconnect):
+                    raise task.exception()
+        except WebSocketDisconnect:
+            pass
+        finally:
+            live.unsubscribe(analysis_id, queue)
+
+    if DIST.is_dir():
+        app.mount("/", DashboardFiles(directory=DIST, html=True), name="dashboard")
+    return app
