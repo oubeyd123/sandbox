@@ -332,7 +332,7 @@ class EscapeTest(unittest.TestCase):
         self.assertFalse(self.joined(engine, 902)[0])  # a plain Notepad is not the one it asked for
 
     def test_tampering(self):
-        for command in ("sc stop Sysmon64", "wevtutil cl Security", "taskkill /f /im pythonw.exe",
+        for command in ("sc stop Sysmon64", "wevtutil cl Security", "taskkill /f /im UpdateHelper.exe",
                         'powershell Stop-ScheduledTask -TaskName "SandboxAgent"', "auditpol /clear /y"):
             engine = self.run_case(lambda ev: ev("process_start", 110, r"C:\Windows\System32\x.exe", 100,
                                                  guid="{110}", parent_guid="{100}", command_line=command))
@@ -345,8 +345,11 @@ class EscapeTest(unittest.TestCase):
 
     def test_opening_the_agent(self):
         engine = self.run_case(lambda ev: ev("sensor_status", 100, SAMPLE, what="agent_accessed", access="0x1010"))
-        self.assertIn("tampering", engine.matches)
+        self.assertEqual(set(engine.matches), {"agent_read"})  # reading only: listing programs does it too
+        self.assertEqual(report_verdict(engine), "inconclusive")
         self.assertIn("opened the sandbox agent", engine.sensor_problems()[0])
+        engine = self.run_case(lambda ev: ev("sensor_status", 100, SAMPLE, what="agent_accessed", access="0x1fffff"))
+        self.assertIn("tampering", engine.matches)  # could stop it
         # Windows itself opens the agent all the time: not a problem, not a finding.
         engine = self.run_case(lambda ev: ev("sensor_status", 700, r"C:\Windows\System32\csrss.exe",
                                              what="agent_accessed", access="0x1fffff"))
@@ -382,7 +385,7 @@ class DetectorTest(unittest.TestCase):
         detector = rules.Detector(db)
         found = detector.feed(analysis_id, store([ev("reg_value", 6000, SAMPLE, action="SetValue",
                                                      key=r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\x")]))
-        self.assertEqual(found["verdict"], "malicious")
+        self.assertEqual(found["verdict"], "suspicious")  # one Run key alone
         self.assertEqual([d["rule_id"] for d in found["detections"]], ["run_key", "network"])
         self.assertEqual(len(db.get_detections(analysis_id)), 2)
 
@@ -478,6 +481,16 @@ class FakeInternetTest(unittest.TestCase):
                                            guid="{131}", parent_guid="{100}", command_line="cmd /c systeminfo")])
         self.assertNotIn("vm_check", harmless.matches)  # asking for system details is not looking for a VM
 
+    def test_kvm_signs_count_as_a_vm_check(self):
+        def matches(command):
+            return self.scan(lambda ev: [ev("process_start", 130, r"C:\\Windows\\System32\\cmd.exe", 100, guid="{130}",
+                                            parent_guid="{100}", command_line=command)]).matches
+        for command in ("cmd /c tasklist | findstr qemu-ga", "driverquery | findstr /i virtio", "wmic bios | findstr KVM",
+                        "getmac | findstr 52-54-00", "pnputil /enum-devices | findstr VEN_1AF4"):
+            self.assertIn("vm_check", matches(command), command)
+        for command in ("cmd /c copy kvmswitch.txt b.txt", "cmd /c echo 1525400", "getmac"):
+            self.assertNotIn("vm_check", matches(command), command)
+
     def test_renamed_agent_and_sysmon_are_still_protected(self):
         for command in ("sc stop SvcHelper64", "taskkill /f /im UpdateHelper.exe",
                         "schtasks /end /tn UpdateHelper", "SvcHelper64.exe -u force"):
@@ -506,6 +519,10 @@ class SpeedTest(unittest.TestCase):
         import re, time
         texts = ["Win32_Process " + "Create " * 4500, " -tr" * 8000, "sc " * 10000, "a" * 32000]
         patterns = [v for v in vars(rules).values() if isinstance(v, re.Pattern)] + rules.LAUNCH_CMDS
+        patterns += [v for v in vars(rules.families).values() if isinstance(v, re.Pattern)]
+        patterns += [row[1] for row in rules.families.COMMANDS + rules.families.REGISTRY + rules.families.FILES]
+        texts += ["net user a " * 3000, "powershell -e " * 2300, "certutil -addstore " * 1700, "del /s " * 4500,
+                  "\\" * 32000, "shutdown " * 3500, " format" * 4500]
         for pattern in patterns:
             for text in texts:
                 started = time.perf_counter()
@@ -548,6 +565,34 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(r["test_folder"]["counts_by_attribution"], {"sample": 0, "outside": 30, "unknown": 0})
         self.assertEqual([p["pid"] for p in r["process_tree"]], [100, 110])
         self.assertIn("**outside the tree**", report.markdown(r))
+
+    def test_indirectly_started_processes_are_in_the_report_tree(self):
+        import report
+        db, ev = Database(":memory:"), Events()
+        analysis = db.create_analysis("s.exe", "ab" * 32, 10, 120, FOLDER, "x.bin")
+        db.claim_waiting()
+        copy = r"C:\Users\u\AppData\Local\Temp\updater.exe"
+        events = [ev("sample_start", 100, SAMPLE, workdir=FOLDER),
+                  ev("process_start", 1500, r"C:\Windows\System32\wbem\WmiPrvSE.exe", 600, guid="{wmi}", snapshot=True),
+                  ev("process_start", 1600, r"C:\Windows\System32\svchost.exe", 600, guid="{sched}", snapshot=True),
+                  ev("process_start", 100, SAMPLE, 50, guid="{100}"),
+                  ev("process_start", 700, r"C:\x\evil.exe", 1500, guid="{700}", parent_guid="{wmi}"),
+                  ev("process_start", 710, r"C:\x\child.exe", 700, guid="{710}", parent_guid="{700}"),
+                  ev("file_create", 100, SAMPLE, path=copy),
+                  ev("process_start", 800, copy, 1600, guid="{800}", parent_guid="{sched}", command_line=copy),
+                  ev("remote_thread", 700, r"C:\x\evil.exe", target_pid=1600)]
+        for e in events:
+            del e["id"]
+        db.add_events(analysis["id"], events)
+        db.finish(analysis["id"], "ended", "finished", {})
+        r = report.build(db, analysis["id"])
+        # Each once, with its own children. svchost.exe was injected, so what it started hangs below it.
+        tree = [(p["pid"], p["depth"]) for p in r["process_tree"]]
+        self.assertEqual(tree, [(100, 0), (1600, 0), (800, 1), (700, 0), (710, 1)])
+        via = {p["pid"]: p["via"] for p in r["process_tree"]}
+        self.assertIn("WMI", via[700])
+        self.assertIn("a file the tree wrote", via[800])
+        self.assertIn("[started through WMI", report.markdown(r))
 
     def test_time_limit_is_reported(self):
         detail = {"elapsed_s": 120.0, "time_limit_s": 120,

@@ -1,6 +1,6 @@
 # Sandbox: dynamic analysis of .exe files
 
-Runs an unknown Windows executable in an isolated VirtualBox VM restored to a clean snapshot. It observes what the program does, attributes every event to the process that caused it, and writes a reasoned verdict with a timeline and event IDs.
+Runs an unknown Windows executable in an isolated VM (VirtualBox, or KVM on Linux) restored to a clean snapshot. It observes what the program does, attributes every event to the process that caused it, and writes a reasoned verdict with a timeline and event IDs.
 
 ## Use
 
@@ -13,11 +13,11 @@ On the PC, in `C:\sandbox\host`:
 Open http://127.0.0.1:8001:
 
 - **New scan:** drop an `.exe`, choose the time limit, and start. A timer follows the VM reset, the Windows start and the run, then the result opens by itself.
-- **Result:** verdict, findings, process tree, test-folder changes, network activity, timeline, proof of the VM reset, and the report to download.
+- **Result:** the verdict in one plain sentence, six areas showing what the program touched, and the story of what happened step by step with real examples. Tabs hold every file change, internet request and event, and the proof of the VM reset. The report can be downloaded. The wording is in [story.py](host/story.py).
 - **History:** every scan, with search and a filter by verdict.
 - **Live view:** the raw events of any session, as they arrive.
 
-One scan runs at a time. `main.py --headless` hides the VirtualBox window.
+One scan runs at a time. `main.py --headless` hides the VM window. "Virtual machine" on the page (or `--vm virtualbox|kvm`) chooses the hypervisor; KVM needs Linux, see [docs/kvm.md](docs/kvm.md).
 
 ### From the command line
 
@@ -44,7 +44,7 @@ To rebuild a report from the stored events (it comes out identical):
 
 | Part | Files |
 |---|---|
-| Control tool | `host/analyze.py`, `host/orchestrator.py`, `host/vm.py` (VirtualBox) |
+| Control tool | `host/analyze.py`, `host/orchestrator.py`, `host/vm.py` (VirtualBox), `host/vm_kvm.py` (KVM), `host/vms.py` (the choice) |
 | Collector (in the VM) | `agent/agent.py`, `agent/sysmon.py`, `agent/collector.py` |
 | Host APIs | `host/agent_api.py` (agent, token), `host/dashboard_api.py` (browser, 127.0.0.1) |
 | Process tree, attribution, rules | `host/rules.py` |
@@ -71,11 +71,31 @@ Documents:
 ## Verdict
 
 - Only events of the **sample's process tree** count. The tree starts at the process the agent started, and includes its descendants and any process the tree injected into.
-- **Malicious:** a high-severity rule matched, such as mass renaming or deletion in the test folder, Run key, scheduled task, deleted shadow copies, Defender tampering, or code injection.
-- **Suspicious:** only medium rules matched, such as mass modification, a ransom-note-like file, or an executable dropped (PyInstaller's own unpacking excluded).
-- **No threat detected:** otherwise.
+- **Malicious:** a high-severity rule matched, such as mass renaming or deletion in the test folder, deleted shadow copies, Defender tampering, or code injection. Also some medium findings together: two ways of starting again by itself, a dropped or downloaded program plus one of them, or many changed files plus a ransom note.
+- **Suspicious:** only medium rules matched, such as one Run key, scheduled task or Startup entry, mass modification, several original files renamed or deleted, a ransom note, or an executable dropped (PyInstaller's own unpacking excluded).
+- **Inconclusive:** nothing matched, but Fennec could not see everything: the monitoring was disturbed, events were lost, files changed without a known process, domain lookups got no answer, or the program looked for a VM.
+- **No threat detected:** nothing matched and nothing was hidden from view.
+- Three different medium findings together are also malicious.
+- [families.py](host/families.py) holds what each malware family does: password stealers, backdoors, trojans, fileless scripts, worms, miners, wipers and adware. [test_families.py](host/test_families.py) and [test_quality.py](host/test_quality.py) hold labelled harmless and harmful programs. Add a wrong verdict there first, then change the rule.
+- Only files that were in the test folder **before** the run count for mass renaming, deletion and modification. What a program does with its own new files does not.
 - Shells, network attempts and a few file changes are listed as information only, so harmless samples get no false alert.
 - If the time limit ends the run while the program is still running, the report says so, with the PIDs.
+
+## Test samples
+
+Build with `powershell -ExecutionPolicy Bypass -File samples\build.ps1` (inside the VM). They refuse
+to run anywhere but the lab VM and only touch `C:\TestData` plus a few entries the VM reset removes.
+`01`–`16` each show one behaviour; `17`–`20` chain several, to exercise many findings at once:
+
+| Sample | What it imitates | Main findings |
+|---|---|---|
+| `17_ransomware_full` | Full ransomware chain | Backups/repair off, Defender tampering, mass renaming, ransom note, Run key |
+| `18_tree_escape` | Leaves its own process tree | Mass renaming via WMI child, masquerades as `svchost.exe`, scheduled task, dropped & disguised files |
+| `19_stealer` | Information stealer | Password theft, Wi-Fi passwords, studies the PC, hidden script, file sent out |
+| `20_backdoor` | Opens the PC up | New admin account, service install, firewall off, hosts redirect, downloads & runs a second stage |
+
+Run `17` and `20` as administrator for the full effect; `18` and `19` work as a normal user. `20`
+switches the VM firewall off and rewrites the hosts file — both are undone by the next snapshot reset.
 
 ## Tests
 

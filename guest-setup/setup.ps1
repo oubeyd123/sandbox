@@ -20,9 +20,11 @@ function Assert-ExitCode($What, $Code) {
     if ($Code -notin 0, 3010) { throw "$What failed with exit code $Code" }  # 3010: restart needed
 }
 
-if ((Get-CimInstance Win32_ComputerSystem).Model -ne 'VirtualBox') {
-    throw 'This is not a VirtualBox VM. Run this script only inside the lab VM.'
-}
+# The lab VM has virtual hardware no real PC has: VirtualBox's (80EE) or QEMU/KVM's (the others).
+# Not the computer model: the lab VM shows a Dell's.
+$virtual = Get-ChildItem HKLM:\SYSTEM\CurrentControlSet\Enum\PCI -ErrorAction SilentlyContinue |
+    Where-Object PSChildName -match '^VEN_(80EE|1AF4|1B36|1234)&'
+if (-not $virtual) { throw 'This is not the lab VM (no VirtualBox or KVM hardware). Run this script only inside the lab VM.' }
 if (-not (Test-Path $Config)) { throw "Missing $Config" }
 [xml](Get-Content $Config -Raw) | Out-Null  # stops here if the file was pasted incompletely
 New-Item -ItemType Directory -Force $Downloads | Out-Null

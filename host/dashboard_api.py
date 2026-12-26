@@ -15,6 +15,7 @@ import config
 import report
 import rules
 import vm as vm_module
+import vms
 from scanner import Busy
 
 DIST = Path(__file__).resolve().parent.parent / "dashboard" / "dist"
@@ -102,19 +103,37 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
         return {"enabled": scanner is not None, "busy": bool(scanner and scanner.busy),
                 "current": scanner.current if scanner else None, "default_timeout": config.TIME_LIMIT}
 
+    def hypervisor(name):
+        """The module for a name from the browser; None keeps the current one."""
+        if name is None:
+            return None
+        if name not in vms.ALL:
+            raise HTTPException(400, "Unknown virtual machine type.")
+        reason = vms.ALL[name].unavailable()
+        if reason:
+            raise HTTPException(409, f"{reason}.")
+        return vms.ALL[name]
+
+    @app.get("/api/vms")
+    def vm_choices():
+        current = vms.name_of(scanner.orchestrator.vm) if scanner else None
+        return {"current": current, "choices": vms.choices()}
+
     @app.get("/api/vm")
-    def vm_state():
+    def vm_state(vm: str | None = None):
         if not scanner or not scanner.orchestrator.use_vm:
             return {"ready": True, "state": None, "problems": []}
+        if vm in vms.ALL and vms.ALL[vm].unavailable():
+            return {"ready": False, "state": None, "problems": [f"{vms.ALL[vm].unavailable()}."]}
         try:
-            return scanner.orchestrator.vm.readiness(scanner.orchestrator.snapshot)
+            return (hypervisor(vm) or scanner.orchestrator.vm).readiness(scanner.orchestrator.snapshot)
         except vm_module.VMError as error:
             return {"ready": False, "state": None, "problems": [str(error)]}
 
     @app.post("/api/scans", status_code=201, dependencies=[Depends(own_page)])
     async def start_scan(request: Request, name: Annotated[str, Query(max_length=255)],
                          timeout: Annotated[int, Query(ge=5, le=3600)] = config.TIME_LIMIT,
-                         admin: bool = False, fake_internet: bool = True):
+                         admin: bool = False, fake_internet: bool = True, vm: str | None = None):
         """The body is the .exe itself."""
         if not scanner:
             raise HTTPException(409, "Scans can only be started here when main.py runs the sandbox.")
@@ -123,6 +142,7 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
             raise HTTPException(400, "Only .exe files can be analyzed.")
         if scanner.busy:
             raise HTTPException(409, "Another scan is running. Wait for it to end.")
+        chosen = hypervisor(vm)
         uploads = config.DATA / "uploads"
         uploads.mkdir(parents=True, exist_ok=True)
         path = uploads / f"{uuid.uuid4().hex}.bin"
@@ -138,7 +158,8 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
                     file.write(chunk)
             if size < 64:
                 raise HTTPException(400, "The file is empty or not a Windows program.")
-            return {"id": await scanner.start(path, name, timeout, config.TEST_FOLDER, admin, fake_internet)}
+            return {"id": await scanner.start(path, name, timeout, config.TEST_FOLDER, admin, fake_internet,
+                                              chosen)}
         except Busy:
             raise HTTPException(409, "Another scan is running. Wait for it to end.") from None
         finally:

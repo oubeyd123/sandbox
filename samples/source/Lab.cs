@@ -14,13 +14,19 @@ static class Lab
     public const string Folder = @"C:\TestData";
 #endif
 
-    /// Stops the program unless it runs in the VirtualBox lab VM with the fake data in place.
+    /// Stops the program unless it runs in the lab VM (VirtualBox or KVM) with the fake data in place.
     public static void Check()
     {
 #if !LOCALTEST
-        // Not the computer model: hide-vm.ps1 gives the VM a real PC's. Guest Additions stay installed.
-        using (var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\VBoxGuest"))
-            if (key == null) Refuse("this is not the VirtualBox lab VM");
+        // Virtual hardware no real PC has: VirtualBox's (80EE) or QEMU/KVM's (the others). Not the
+        // computer model: the lab VM shows a real PC's.
+        bool virtualHardware = false;
+        using (var pci = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\PCI"))
+            if (pci != null)
+                foreach (string device in pci.GetSubKeyNames())
+                    foreach (string maker in new[] { "VEN_80EE&", "VEN_1AF4&", "VEN_1B36&", "VEN_1234&" })
+                        if (device.StartsWith(maker, StringComparison.OrdinalIgnoreCase)) virtualHardware = true;
+        if (!virtualHardware) Refuse("this is not the lab VM");
 #endif
         string marker = Path.Combine(Folder, "Lisezmoi.txt");
         if (!File.Exists(marker) || !File.ReadAllText(marker).StartsWith("Donnees de test du bac a sable"))

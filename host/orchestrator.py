@@ -111,7 +111,7 @@ class Orchestrator:
     async def _reset(self, analysis_id, when):
         """Restore the clean snapshot and, before an analysis, start the VM."""
         if not self.use_vm:
-            self.db.log_step(analysis_id, f"vm_{when}_skipped", reason="--no-vm: no VirtualBox control")
+            self.db.log_step(analysis_id, f"vm_{when}_skipped", reason="--no-vm: no VM control")
             if when == "before":
                 self.db.set_waiting(analysis_id)
             return

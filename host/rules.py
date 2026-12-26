@@ -26,12 +26,15 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 
+import families
+
 HIGH, MEDIUM, INFO = "high", "medium", "info"
 MAX_EVIDENCE = 50  # event ids kept per rule; the first ones are the interesting ones
 MATCH_SECONDS = 5  # a folder change and the audit event that names its process: max time apart
 # "Mass" activity in the test folder: at least MASS_COUNT files, or at least MASS_MIN files that
 # are also MASS_SHARE of the folder's files. Harmless samples touch a few files; incidents touch many.
 MASS_COUNT, MASS_MIN, MASS_SHARE = 10, 3, 0.5
+SEVERAL_COUNT = 5  # originals renamed or deleted: too few for "mass", too many to call harmless
 
 
 @dataclass(frozen=True)
@@ -47,13 +50,15 @@ RULES = {r.id: r for r in [
     Rule("mass_rename", "Mass renaming in the test folder", HIGH, "T1486",
          "Renamed many files of the test folder, as ransomware does when it encrypts them."),
     Rule("mass_delete", "Mass deletion in the test folder", HIGH, "T1485",
-         "Deleted many files of the test folder."),
-    Rule("run_key", "Run key persistence", HIGH, "T1547.001",
+         "Deleted many files of the test folder, or renamed some and deleted others."),
+    Rule("run_key", "Run key persistence", MEDIUM, "T1547.001",
          "Added itself to a Run key, so it starts again at every login."),
-    Rule("scheduled_task", "Scheduled task created", HIGH, "T1053.005",
+    Rule("startup_folder", "Startup folder persistence", MEDIUM, "T1547.001",
+         "Put a file in the Startup folder, so it starts again at every login."),
+    Rule("scheduled_task", "Scheduled task created", MEDIUM, "T1053.005",
          "Created a scheduled task, a common way to run again later."),
-    Rule("shadow_delete", "Shadow copies deleted", HIGH, "T1490",
-         "Deleted Windows backups (shadow copies), as ransomware does."),
+    Rule("shadow_delete", "Backups or repair switched off", HIGH, "T1490",
+         "Deleted Windows backups (shadow copies) or stopped Windows repairing itself, as ransomware does."),
     Rule("defender", "Defender tampering", HIGH, "T1562.001",
          "Changed Microsoft Defender settings to weaken it."),
     Rule("injection", "Code injection", HIGH, "T1055",
@@ -66,6 +71,8 @@ RULES = {r.id: r for r in [
          "Sent a file of the test folder to a server (caught by the fake internet)."),
     Rule("mass_modify", "Mass modification in the test folder", MEDIUM, "T1565.001",
          "Rewrote many files of the test folder."),
+    Rule("several_changed", "Several original files renamed or deleted", MEDIUM, "T1485",
+         "Renamed or deleted several files that were in the test folder before it started."),
     Rule("ransom_note", "Possible ransom note", MEDIUM, None,
          "Created a file whose name looks like a ransom note in the test folder."),
     Rule("exe_dropped", "Executable dropped", MEDIUM, None,
@@ -74,12 +81,15 @@ RULES = {r.id: r for r in [
          "Downloaded a program or script from the internet."),
     Rule("upload", "Uploads data", MEDIUM, None,
          "Sent more than 10 KB to a server."),
+    *(Rule(*row) for row in families.RULES),
     # Information only: harmless programs do these too, so they never change the verdict.
     Rule("shell", "Shell started", INFO, "T1059", "Started a command shell."),
     Rule("network", "Network attempt", INFO, None, "Looked up a domain or connected to an internet address."),
     Rule("vm_check", "Checks for a VM or sandbox", INFO, "T1497.001",
-         "Ran a command that looks for VirtualBox, VMware or another VM. If it then does nothing, "
+         "Ran a command that looks for VirtualBox, VMware, KVM or another VM. If it then does nothing, "
          "it may be hiding what it really does."),
+    Rule("agent_read", "Opened the sandbox agent to read it", INFO, "T1057",
+         "Opened the sandbox agent with rights to read it. Tools that list all programs do this too."),
     Rule("folder_changes", "Changes in the test folder", INFO, None,
          "Created, changed, renamed or deleted a few files of the test folder."),
 ]}
@@ -103,7 +113,7 @@ TAMPER_CMD = re.compile(
     r"|\bauditpol(\.exe)?\b.*(/clear|/remove|:disable)"
     r"|\b(sc|net)(\.exe)?\s+(stop|delete|config|pause)\s+\"?svchelper"
     r"|\bsvchelper(64)?(\.exe)?\b.*\s-u\b"
-    r"|\b(taskkill|Stop-Process|kill)\b.*\b(pythonw?|updatehelper)\b"
+    r"|\b(taskkill|Stop-Process|kill)\b.*\bupdatehelper\b"
     r"|\bschtasks(\.exe)?\b.*/(end|delete|change)\b.*(SandboxAgent|UpdateHelper)"
     r"|\b(Stop|Unregister|Disable)-ScheduledTask\b.*(SandboxAgent|UpdateHelper)"
     r"|\b(Stop|Set|Suspend)-Service\b.*\b(sysmon|svchelper)", re.I)
@@ -111,7 +121,7 @@ TAMPER_CMD = re.compile(
 # for the computer model, but it has no reason to look for "VirtualBox".
 VM_CHECK = re.compile(
     r"vbox|virtualbox|vmware|vmtoolsd|qemu|innotek|xenservice|sandboxie|ven_80ee|ven_15ad"
-    r"|08[-:]00[-:]27", re.I)
+    r"|08[-:]00[-:]27|\bkvm\b|virtio|ven_1af4|ven_1b36|52[-:]54[-:]00", re.I)
 FAKE_KINDS = {"fake_dns", "fake_http", "fake_tls", "fake_tcp"}
 UPLOAD_BYTES = 10_240
 PORT_SECONDS = 300  # a Sysmon connection and a fake-internet request with the same port, this close
@@ -129,7 +139,17 @@ LAUNCHABLE = re.compile(r"\.(exe|scr|com|bat|cmd|ps1|vbs|js|hta)$", re.I)
 DROPPED = re.compile(r"\.(exe|dll|scr|ps1|bat|cmd|vbs|js)$", re.I)
 DROP_FOLDER = re.compile(r"\\(AppData|Temp)\\", re.I)
 PYINSTALLER = re.compile(r"\\_MEI\d+\\", re.I)  # where a one-file PyInstaller program unpacks itself
-RANSOM_NOTE = re.compile(r"(readme|read_me|decrypt|ransom|recover|restore|how.?to|instruction)[^\\]*\.(txt|html?|hta)$", re.I)
+# A name that says it is a ransom note, and names many harmless programs use too. The second kind
+# only counts next to many changed files.
+RANSOM_NOTE = re.compile(r"(decrypt|ransom|(recover|restore|unlock)[^\\a-z]{0,3}(my|your|all)?[^\\a-z]{0,3}files)[^\\]*\.(txt|html?|hta)$", re.I)
+MAYBE_NOTE = re.compile(r"(readme|read_me|recover|restore|how.?to|instruction)[^\\]*\.(txt|html?|hta)$", re.I)
+STARTUP_FOLDER = re.compile(r"\\Start Menu\\Programs\\Start-?up\\(?!desktop\.ini$)", re.I)
+# Programs that only show or search text: a dangerous command in their arguments is not run.
+READERS = {"findstr.exe", "find.exe", "notepad.exe", "more.com"}
+ECHO = re.compile(r"\becho\b[^&|>;\r\n]*", re.I)
+# Rights that let a process stop or change the agent: terminate, new thread, write memory, suspend.
+AGENT_CHANGE = 0x0001 | 0x0002 | 0x0008 | 0x0020 | 0x0800
+DNS_TIMEOUT = "1460"  # Windows' code for "no server answered"
 LOCAL_NETS = [ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
     "192.168.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
@@ -173,7 +193,28 @@ def is_internet(address):
     return not any(ip in net for net in LOCAL_NETS if net.version == ip.version)
 
 
+PERSISTENCE = {"run_key", "startup_folder", "scheduled_task", "service_install"}
+
+
+def combination(rule_ids):
+    """Why medium findings together are malicious although each alone is only suspicious, or None."""
+    found = set(rule_ids)
+    if len(found & PERSISTENCE) >= 2:
+        return "it made itself start again in more than one way"
+    if found & PERSISTENCE and found & {"exe_dropped", "download"}:
+        return "it brought in a program and also made something start again by itself"
+    if "ransom_note" in found and found & {"mass_modify", "several_changed"}:
+        return "it changed many files and left a note, as ransomware does"
+    medium = {r for r in found if r in RULES and RULES[r].severity == MEDIUM}
+    if len(medium) >= 3:
+        return f"it did {len(medium)} different suspicious things"
+    return None
+
+
 def verdict_of(rule_ids):
+    rule_ids = set(rule_ids)
+    if combination(rule_ids):
+        return "malicious"
     severities = {RULES[r].severity for r in rule_ids if r in RULES}
     if HIGH in severities:
         return "malicious"
@@ -212,6 +253,9 @@ class Engine:
         self.waiting = {}     # source port → fake-internet events whose process is not known yet
         self.downloads = {}   # SHA-256 → event id: programs the fake internet gave the tree
         self.vm_checks = []   # event ids of the tree's VM checks
+        self.families = families.Watcher()
+        self.python_folders = set()  # _MEI folders holding a Python DLL: PyInstaller really made them
+        self.unanswered = []  # event ids of the tree's domain lookups that no server answered
         self.fake_events = {}  # event id → fake-internet event
         self.last_ts = None
 
@@ -365,11 +409,19 @@ class Engine:
             if not proc["scope"]:
                 return
             command = data.get("command_line") or ""
-            if VM_CHECK.search(command):
+            # Its own path does not count: a program may be called VirtualBox-Setup.exe.
+            own = (self.sample_event or {}).get("image") or ""
+            if VM_CHECK.search(re.sub(re.escape(own), "", command, flags=re.I) if own else command):
                 self.vm_checks.append(event["id"])
                 yield "vm_check"
             if any(digest in proc["hashes"] for digest in self.downloads):
                 yield "run_download"
+            unpacked = PYINSTALLER.search(proc["image"] or "")
+            if unpacked and proc["image"][:unpacked.end()].lower() not in self.python_folders:
+                yield "exe_dropped"  # a program hidden in a folder that only looks like PyInstaller's
+            reader = proc["name"] in READERS and (proc["image"] or "").lower().startswith("c:\\windows\\")
+            command = "" if reader else ECHO.sub("", command)
+            yield from self.families.process(proc["image"], command, own)
             for pattern in LAUNCH_CMDS:
                 for found in pattern.finditer(command):
                     self._note_launch(found.group(1), event["id"])
@@ -393,7 +445,12 @@ class Engine:
             if in_tree or data.get("what") != "agent_accessed":
                 self.sensor_events.append(event)
             if in_tree:
-                yield "tampering"
+                try:
+                    rights = int(data.get("access") or "0", 16)
+                except ValueError:
+                    rights = AGENT_CHANGE
+                read_only = data.get("what") == "agent_accessed" and not rights & AGENT_CHANGE
+                yield "agent_read" if read_only else "tampering"
             return
         if kind == "process_end":
             proc = self.procs.get(data.get("guid")) or self.process_of(event)
@@ -414,24 +471,37 @@ class Engine:
             return
         if kind == "reg_value" and data.get("action") == "SetValue" and RUN_KEY.search(data.get("key") or ""):
             yield "run_key"
-        if kind in ("reg_key", "reg_value") and DEFENDER_KEY.search(data.get("key") or ""):
+        if kind in ("reg_key", "reg_value") and data.get("action") != "CreateKey" and DEFENDER_KEY.search(data.get("key") or ""):
             yield "defender"
         if kind == "reg_value" and data.get("action") == "SetValue":
             key = data.get("key") or ""
+            yield from self.families.value_set(key, data.get("value"))
             if SERVICE_IMAGE.search(key) or RUN_KEY.search(key):
                 self._note_launch(data.get("value"), event["id"])
         if kind == "file_create":
             path = data.get("path") or ""
             if DROPPED.search(path) and DROP_FOLDER.search(path) and not PYINSTALLER.search(path):
                 yield "exe_dropped"
-            if LAUNCHABLE.search(path) and not PYINSTALLER.search(path):
+            yield from self.families.file_created(path, (self.sample_event or {}).get("image"))
+            if STARTUP_FOLDER.search(path):
+                yield "startup_folder"
+            unpacked = PYINSTALLER.search(path)
+            if unpacked and re.search(r"\\python3\d*\.dll$", path, re.I):
+                self.python_folders.add(path[:unpacked.end()].lower())
+            if LAUNCHABLE.search(path):
                 self.written[path.lower()] = event["id"]
+        if kind == "file_delete":
+            yield from self.families.file_deleted(data.get("path") or "", (self.sample_event or {}).get("image"))
         if kind == "remote_thread" and data.get("target_pid") != event.get("pid"):
             target = self.procs.get(self.by_pid.get(data.get("target_pid")))
             if target and not target["scope"]:
                 self._join(target["key"], f"injected by {proc['name']} (PID {proc['pid']})")
             yield "injection"
         if kind == "dns_query" and data.get("query"):
+            if families.MINING_SERVER.search(data["query"]):
+                yield "miner"
+            if str(data.get("status")) == DNS_TIMEOUT:
+                self.unanswered.append(event["id"])
             yield "network"
         if kind == "net_connect" and data.get("initiated", True) and is_internet(data.get("dst_ip")):
             yield "network"
@@ -540,14 +610,71 @@ class Engine:
             return kind == "file_create" or (kind == "file_access" and rights & {"write", "append", "write_attributes"})
         return False
 
+    def _originals(self, attribution, changes=None):
+        """Changes to files that were there before the program made them: action → {file: [changes]}.
+
+        A program's own new files do not count, whatever it does with them. A file whose name is
+        in use again afterwards was replaced, which is how many programs save: that is "modified".
+        """
+        made, came_from, gone, back = set(), {}, set(), set()
+        groups = {"renamed": {}, "removed": {}, "modified": {}}
+        for change in self.folder_changes() if changes is None else changes:
+            action, path = change["action"], (change["path"] or "").lower()
+            source = (change["old_path"] or path).lower() if action == "renamed" else path
+            if action == "added":
+                if path in gone:
+                    back.add(path)
+                else:
+                    made.add(path)
+                continue
+            own = source in made
+            original = came_from.get(source, source)
+            if not own and action in groups and change["attribution"] == attribution:
+                groups[action].setdefault(original, []).append(change)
+            if action == "renamed":
+                made.discard(source)
+                came_from.pop(source, None)
+                if not own:
+                    gone.add(source)
+                if path in gone:
+                    back.add(path)
+                elif own:
+                    made.add(path)
+                if not own:
+                    came_from[path] = original
+            elif action == "removed":
+                made.discard(source)
+                if not own:
+                    gone.add(source)
+        for action in ("renamed", "removed"):
+            for path in back & set(groups[action]):
+                groups["modified"].setdefault(path, []).extend(groups[action].pop(path))
+        return groups
+
+    def blind_spots(self, analysis):
+        """Why seeing nothing does not mean there was nothing, one sentence each."""
+        spots = []
+        changes = self.folder_changes()
+        if any(c["data"].get("action") in ("overflow", "watcher_error") for c in self.changes):
+            spots.append("some changes in the test folder were lost, because there were too many at once")
+        nobody = self._originals("unknown", changes)
+        if is_mass(len(set().union(*nobody.values())), len(self.baseline)):
+            spots.append("many files of the test folder were changed by a process that could not be named")
+        if self.unanswered and analysis.get("fake_net", 1):
+            spots.append("the program looked up a domain and no server answered "
+                         f"(#{', #'.join(str(i) for i in self.unanswered[:5])}), so what it does online was not seen. "
+                         "Run guest-setup\\network.ps1 in the VM")
+        return spots
+
     def _folder_rules(self):
-        mine = [c for c in self.folder_changes() if c["attribution"] == "sample"]
+        changes = self.folder_changes()
+        mine = [c for c in changes if c["attribution"] == "sample"]
         files = len(self.baseline)
-        by_action = {}
+        by_action = self._originals("sample", changes)
+        added = {}
         for change in mine:
-            by_action.setdefault(change["action"], {})
-            key = (change["old_path"] or change["path"]).lower()
-            by_action[change["action"]].setdefault(key, []).append(change)
+            if change["action"] in ("added", "renamed"):
+                added.setdefault(change["path"].lower(), []).append(change)
         found = {}
 
         def evidence(groups):
@@ -561,13 +688,20 @@ class Engine:
             groups = by_action.get(action, {})
             if is_mass(len(groups), files):
                 found[rule] = evidence(groups)
-        notes = {k: v for k, v in by_action.get("added", {}).items() if RANSOM_NOTE.search(k)}
+        touched = {**by_action["renamed"], **by_action["removed"]}
+        if not {"mass_rename", "mass_delete"} & set(found):
+            if is_mass(len(touched), files):  # neither kind alone, but both together
+                found["mass_delete"] = evidence(touched)
+            elif len(touched) >= SEVERAL_COUNT:
+                found["several_changed"] = evidence(touched)
+        notes = {k: v for k, v in added.items()
+                 if RANSOM_NOTE.search(k) or (found and MAYBE_NOTE.search(base_name(k)))}
         if notes:
             found["ransom_note"] = evidence(notes)
         if mine and not found:
             found["folder_changes"] = sorted({c["event_id"] for c in mine})[:MAX_EVIDENCE]
         changed = set()
-        for rule in ("mass_rename", "mass_delete", "mass_modify", "ransom_note", "folder_changes"):
+        for rule in ("mass_rename", "mass_delete", "mass_modify", "several_changed", "ransom_note", "folder_changes"):
             if found.get(rule) != self.matches.get(rule):
                 changed.add(rule)
                 if rule in found:

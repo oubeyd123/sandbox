@@ -18,6 +18,7 @@ from pathlib import Path
 
 import config
 import rules
+import story
 from db import Database
 
 VERDICT_TEXT = {"malicious": "MALICIOUS", "suspicious": "SUSPICIOUS", "clean": "NO THREAT DETECTED",
@@ -37,6 +38,44 @@ def monitoring_problems(engine, analysis):
     return list(detail.get("monitoring_problems") or []) + engine.sensor_problems()
 
 
+def blind_spots(engine, analysis):
+    """What the analysis could not see. Each one keeps a run from being called clean."""
+    detail = analysis.get("end_detail") or {}
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    late = ["the last events did not arrive before the observation ended"] if detail.get("events_missing") else []
+    return late + engine.blind_spots(analysis)
+
+
+def run_seconds(engine):
+    """Seconds from the sample's start to the end of its last process, by the VM's clock, or None.
+
+    More exact than the PC's own timing, which starts when the news of the start arrives.
+    """
+    start = rules.when(engine.sample_event) if engine.sample_event else None
+    ends = [rules.when({"ts": p["ended"]}) if isinstance(p["ended"], str) else None for p in engine.tree()]
+    if not start or not ends or None in ends:
+        return None
+    return max(0.0, round((max(ends) - start).total_seconds(), 1))
+
+
+def limits(verdict, analysis, end_detail, engine):
+    """What to know before trusting this result, as plain sentences for the result page."""
+    lines = []
+    if analysis.get("end_reason") == "timeout":
+        lines.append(f"The {analysis.get('timeout_s')} s time limit stopped it while it was still running. "
+                     "What it does later was not seen.")
+    full = {**analysis, "end_detail": end_detail}
+    spots = monitoring_problems(engine, full) + blind_spots(engine, full)
+    lines += [spot[:1].upper() + spot[1:] + "." for spot in spots]
+    if engine.vm_checks and verdict == "inconclusive":
+        lines.append("It checked if it runs in a virtual machine and then did nothing special. It may be hiding "
+                     "what it does on a real PC.")
+    if not analysis.get("fake_net", 1):
+        lines.append("The fake internet was off, so a program that needs the internet may have stopped early.")
+    return lines
+
+
 def final_verdict(engine, analysis):
     """The rules' verdict, except that a failed or disturbed analysis never counts as clean."""
     verdict = engine.verdict()
@@ -44,7 +83,8 @@ def final_verdict(engine, analysis):
     disturbed = bool(monitoring_problems(engine, analysis))
     # It looked for a VM and then did nothing we could see: maybe because it found one.
     evasive = bool(engine.vm_checks)
-    return "inconclusive" if (failed or disturbed or evasive) and verdict == "clean" else verdict
+    blind = bool(blind_spots(engine, analysis))
+    return "inconclusive" if (failed or disturbed or evasive or blind) and verdict == "clean" else verdict
 
 
 def network_activity(engine, events):
@@ -188,8 +228,11 @@ def build(db, analysis_id):
 
     if engine.root:
         walk(engine.root, 0)
-    for proc in engine.tree():  # joined by injection: not below the root
-        if proc["via"] and proc["via"].startswith("injected") and all(t["guid"] != proc["key"] for t in tree):
+    # Joined without being a descendant (WMI, a task, a service, injection ...): each starts its own
+    # branch, unless its real parent joined too, which then shows it below.
+    for proc in engine.tree():
+        parent = engine.procs.get(proc["parent"])
+        if proc["key"] != engine.root and not (parent and parent["scope"]):
             walk(proc["key"], 0)
 
     changes = engine.folder_changes()
@@ -227,6 +270,8 @@ def build(db, analysis_id):
     previous = db.previous_analysis(analysis_id)
     previous_digest = baseline_digest(db.get_events(previous["id"]))[0] if previous else None
     end_detail = json.loads(analysis["end_detail"]) if analysis.get("end_detail") else {}
+    if analysis.get("end_reason") == "finished" and (seconds := run_seconds(engine)) is not None:
+        end_detail["elapsed_s"] = seconds
 
     return {
         "analysis": {**{k: analysis.get(k) for k in ("id", "file_name", "sha256", "size", "status", "timeout_s",
@@ -236,6 +281,8 @@ def build(db, analysis_id):
         "verdict": verdict,
         "reasons": reasons(verdict, findings, counted, outside, {**analysis, "fake_started": any(
             s["step"] == "fake_internet_started" for s in db.get_steps(analysis_id))}, end_detail, engine),
+        "story": story.build(verdict, analysis, engine, findings, tree, by_id, end_detail,
+                             limits(verdict, analysis, end_detail, engine)),
         "run": {"end_reason": analysis.get("end_reason"), **end_detail,
                 "rights": next((e["data"].get("rights") for e in events if e["kind"] == "sample_start"), None)},
         "findings": findings,
@@ -269,6 +316,9 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
                      + (f" ({f['mitre']})" if f["mitre"] else "") + f". {f['why']} "
                      f"By {', '.join(f['processes']) or 'the sample'}; evidence {', '.join(f['events'][:8])}"
                      + (" …" if len(f["events"]) > 8 else "") + ".")
+    together = rules.combination(engine.matches)
+    if together and not any(f["severity"] == rules.HIGH for f in findings):
+        lines.append(f"TOGETHER: no single finding proves malware, but {together}. So the verdict is malicious.")
     if not serious:
         lines.append("No high or medium rule matched any process of the sample's tree.")
     for f in findings:
@@ -301,6 +351,9 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
         lines.append(f"MONITORING DISTURBED: {problem}. Events after that may be missing.")
     if problems and verdict == "inconclusive":
         lines.append("So no rule matching is not proof of harmlessness: the verdict is inconclusive.")
+    for spot in blind_spots(engine, {**analysis, "end_detail": end_detail}):
+        lines.append(f"NOT SEEN: {spot}." + (" So the verdict is inconclusive, not clean."
+                                             if verdict == "inconclusive" else ""))
     if engine.vm_checks:
         refs = ", ".join(f"#{i}" for i in engine.vm_checks[:8])
         if verdict == "inconclusive" and not problems and analysis.get("end_reason") != "failed":
@@ -312,7 +365,7 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
     fake_answers = sum(1 for e in engine.fake_events.values() if e["kind"] == "fake_dns")
     if analysis.get("fake_started") and engine.root and not fake_answers and analysis.get("end_reason") != "failed":
         lines.append("The fake internet answered no domain lookup at all. If the sample uses the network, check "
-                     "that the VM's DNS points to this PC (host\\finish-snapshot.ps1 sets it).")
+                     "that the VM's DNS points to this PC (host\\finish-snapshot.ps1, or fennec-kvm.sh network, sets it).")
     if not analysis.get("fake_net", 1):
         lines.append("The fake internet was off: the VM had no network, so a program that needs one may have "
                      "stopped early.")
@@ -341,9 +394,18 @@ def code(text):
 def markdown(r):
     a, out = r["analysis"], []
     add = out.append
-    add(f"# Sandbox report — analysis {a['id']}: {md(a['file_name'])}\n")
+    add(f"# Fennec report — analysis {a['id']}: {md(a['file_name'])}\n")
     add(f"**Verdict: {VERDICT_TEXT.get(r['verdict'], r['verdict'])}**"
         + (" — observation incomplete (time limit reached)" if a["end_reason"] == "timeout" else "") + "\n")
+    told = r["story"]
+    add(f"{md(told['headline'])} {md(told['advice'])}\n")
+    if told["steps"]:
+        add("## What happened\n")
+        for step in told["steps"]:
+            moment = "" if step["after_s"] is None else f"after {step['after_s']:g} s: "
+            count = f" ({step['files']['touched']} of {step['files']['total']} files)" if step["files"] else ""
+            add(f"- {moment}**{md(step['title'])}**{count}. {md(step['why'])}")
+        add("")
     add("## Why\n")
     out += [f"- {md(line)}" for line in r["reasons"]]
     add("\n## Sample\n")
@@ -361,6 +423,9 @@ def markdown(r):
     else:
         rights = "administrator, as asked"
     add(f"| Sample's rights in the VM | {rights} |")
+    machine = next((s["detail"].get("hypervisor") for s in r["reset_proof"]["steps"] if s["detail"].get("hypervisor")), None)
+    if machine:
+        add(f"| Virtual machine | {md(machine)} |")
     fake = r["network"]["fake_internet"]
     if a.get("fake_net", True):
         add(f"| Fake internet | on: {fake['dns_answered']} DNS answers, "

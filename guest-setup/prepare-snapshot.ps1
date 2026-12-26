@@ -10,10 +10,11 @@ $ErrorActionPreference = 'Stop'
 $TestFolder = 'C:\TestData'
 $AuditRights = 'WriteData, AppendData, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
 
-if (-not (Get-Service VBoxGuest -ErrorAction SilentlyContinue)) {
-    # Not the computer model: hide-vm.ps1 gives the VM a Dell's. Guest Additions stay installed.
-    throw 'This is not the lab VM (no VirtualBox Guest Additions). Run this script only inside the lab VM.'
-}
+# The lab VM has virtual hardware no real PC has: VirtualBox's (80EE) or QEMU/KVM's (the others).
+# Not the computer model: the lab VM shows a Dell's.
+$virtual = Get-ChildItem HKLM:\SYSTEM\CurrentControlSet\Enum\PCI -ErrorAction SilentlyContinue |
+    Where-Object PSChildName -match '^VEN_(80EE|1AF4|1B36|1234)&'
+if (-not $virtual) { throw 'This is not the lab VM (no VirtualBox or KVM hardware). Run this script only inside the lab VM.' }
 $Sysmon = 'SvcHelper64'  # Sysmon's service and program name in the clean VM; the agent's config.json says the same
 $SysmonDriver = 'SvcHlpDr'
 
@@ -81,7 +82,7 @@ Set-ItemProperty $uac ConsentPromptBehaviorAdmin 2 -Type DWord
 Set-ItemProperty $uac PromptOnSecureDesktop 1 -Type DWord
 Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Servicing\' -TaskName 'StartComponentCleanup' -ErrorAction SilentlyContinue | Out-Null
 
-Write-Host '[4/8] Fake internet: trust its certificate authority'
+Write-Host '[4/8] Fake internet: trust its certificate authority, use it for DNS'
 # Only for the fake internet's HTTPS answers; this authority exists only on the PC running the sandbox.
 $ca = Join-Path $PSScriptRoot 'fakenet-ca.crt'
 if (Test-Path $ca) {
@@ -89,6 +90,8 @@ if (Test-Path $ca) {
 } else {
     Write-Warning 'No fakenet-ca.crt on the CD: HTTPS to the fake internet will show server names only.'
 }
+
+& "$PSScriptRoot\network.ps1"
 
 Write-Host '[5/8] Make Windows look like a PC someone uses'
 # A VM with empty folders and a short history tells a sample it is a lab.

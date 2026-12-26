@@ -15,11 +15,16 @@ class FakeVBox:
         self.state = state
         self.snapshots = snapshots
         self.state_after_restore = "poweroff"
+        self.busy_reads = 0  # how many reads fail because VirtualBox is switching the VM
         self.locked_calls = 0  # how many calls fail with a lock error after a power off
         self.calls = []
 
     def run(self, command, **_):
         args = command[1:]
+        if args[0] == "showvminfo" and self.busy_reads:
+            self.busy_reads -= 1
+            return self.reply(1, stderr="VBoxManage.exe: error: The object is not ready\n"
+                                        "Details: code E_ACCESSDENIED (0x80070005), component SessionMachine")
         if args[0] == "showvminfo":
             lines = [f'VMState="{self.state}"', 'VMStateChangeTime="2026-12-17T17:31:24"']
             for i, name in enumerate(self.snapshots):
@@ -94,6 +99,14 @@ class VMTest(unittest.TestCase):
         fake = self.use(FakeVBox("aborted"))
         vm.power_off()
         self.assertEqual(fake.calls, [])
+
+    def test_a_busy_virtualbox_is_asked_again(self):
+        fake = self.use(FakeVBox("running"))
+        fake.busy_reads = 3
+        self.assertEqual(vm.state(), "running")
+        fake.busy_reads = 10**9
+        with mock.patch("vm.time.monotonic", side_effect=[0, 5, 99]), self.assertRaisesRegex(vm.VMError, "not ready"):
+            vm.state()  # gives up in the end, with the real message
 
     def test_five_cycles(self):
         fake = self.use(FakeVBox())

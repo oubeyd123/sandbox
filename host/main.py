@@ -19,6 +19,7 @@ import dashboard_api
 import fakenet
 import live
 import rules
+import vms
 from db import Database
 from orchestrator import Orchestrator
 from scanner import Scanner
@@ -55,7 +56,7 @@ def build(db_path, dashboard_port=config.DASHBOARD_PORT, scans=None, agent_host=
     detector = rules.Detector(db)
     fake = fakenet.FakeInternet(event_store(db, broadcaster, detector), host=agent_host)
     if not fake.certs.make_ca():
-        print("Fake internet: OpenSSL not found (it comes with Git for Windows), so HTTPS will only "
+        print("Fake internet: OpenSSL not found (on Windows it comes with Git), so HTTPS will only "
               "show server names.", flush=True)
     scanner = None
     if scans is not None:
@@ -79,6 +80,9 @@ def check_free(host, port, what):
             if getattr(error, "winerror", None) == 10049:
                 sys.exit(f"This PC has no address {host}, so the {what} cannot start.\n"
                          "Check that the VirtualBox host-only network adapter is up.")
+            if error.errno == errno.EADDRNOTAVAIL:
+                sys.exit(f"This PC has no address {host}, so the {what} cannot start.\n"
+                         "The VM's network is off. For KVM: sudo host/kvm/fennec-kvm.sh network")
             raise
 
 
@@ -95,19 +99,21 @@ async def serve(agent_app, dashboard_app, agent_host, agent_port, dashboard_port
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Sandbox host")
+    parser = argparse.ArgumentParser(description="Fennec, a local malware sandbox")
     parser.add_argument("--agent-host", default=config.AGENT_API_HOST)
     parser.add_argument("--agent-port", type=int, default=config.AGENT_API_PORT)
     parser.add_argument("--dashboard-port", type=int, default=config.DASHBOARD_PORT)
     parser.add_argument("--db", default=str(config.DB_FILE))
-    parser.add_argument("--headless", action="store_true", help="scan without a VirtualBox window")
-    parser.add_argument("--no-vm", action="store_true", help="do not control VirtualBox (simulator tests)")
+    parser.add_argument("--vm", choices=list(vms.ALL), default=vms.default(),
+                        help="hypervisor chosen at the start (default here: %(default)s)")
+    parser.add_argument("--headless", action="store_true", help="scan without a VM window")
+    parser.add_argument("--no-vm", action="store_true", help="do not control any VM (simulator tests)")
     args = parser.parse_args()
     config.DATA.mkdir(exist_ok=True)
     check_free(args.agent_host, args.agent_port, "agent API")
     check_free("127.0.0.1", args.dashboard_port, "dashboard")
     agent_app, dashboard_app, _, _ = build(
-        args.db, args.dashboard_port, {"use_vm": not args.no_vm, "headless": args.headless}, args.agent_host)
+        args.db, args.dashboard_port, {"use_vm": not args.no_vm, "headless": args.headless, "vm": vms.ALL[args.vm]}, args.agent_host)
     try:
         asyncio.run(serve(agent_app, dashboard_app, args.agent_host, args.agent_port,
                           args.dashboard_port))

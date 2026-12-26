@@ -38,7 +38,8 @@ static class Program
     static bool Vm(string text)
     {
         string t = (text ?? "").ToLowerInvariant();
-        return t.Contains("virtualbox") || t.Contains("vbox") || t.Contains("innotek") || t.Contains("oracle") || t.Contains("vmware");
+        return t.Contains("virtualbox") || t.Contains("vbox") || t.Contains("innotek") || t.Contains("oracle") || t.Contains("vmware")
+            || t.Contains("qemu") || t.Contains("bochs") || t.Contains("kvm") || t.Contains("red hat");
     }
 
     static void Main()
@@ -55,11 +56,12 @@ static class Program
         string cd = Wmi("SELECT Name FROM Win32_CDROMDrive", "Name");
         Check("CD drive", Vm(cd), cd);
         string mac = Wmi("SELECT MACAddress FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled = TRUE", "MACAddress");
-        Check("network card address", mac.Contains("08:00:27"), mac);
-        string pci = Wmi("SELECT DeviceID FROM Win32_PnPEntity WHERE DeviceID LIKE '%VEN_80EE%'", "DeviceID");
-        Check("VirtualBox PCI devices", pci.Length > 0 && !pci.StartsWith("error"), pci.Length > 0 ? pci.Split('|').Length + " device(s)" : "none");
+        Check("network card address", mac.Contains("08:00:27") || mac.Contains("52:54:00"), mac);
+        string pci = Wmi("SELECT DeviceID FROM Win32_PnPEntity WHERE DeviceID LIKE '%VEN_80EE%' OR DeviceID LIKE '%VEN_1AF4%' OR DeviceID LIKE '%VEN_1B36%' OR DeviceID LIKE '%VEN_1234%'", "DeviceID");
+        Check("VirtualBox or QEMU PCI devices", pci.Length > 0 && !pci.StartsWith("error"), pci.Length > 0 ? pci.Split('|').Length + " device(s)" : "none");
         Check("Guest Additions in the registry", Key(@"SOFTWARE\Oracle\VirtualBox Guest Additions"), "HKLM\\SOFTWARE\\Oracle\\VirtualBox Guest Additions");
         Check("VirtualBox ACPI table", Key(@"HARDWARE\ACPI\DSDT\VBOX__"), "HKLM\\HARDWARE\\ACPI\\DSDT\\VBOX__");
+        Check("QEMU ACPI table", Key(@"HARDWARE\ACPI\DSDT\BOCHS_"), "HKLM\\HARDWARE\\ACPI\\DSDT\\BOCHS_");
         string driver = Environment.ExpandEnvironmentVariables(@"%windir%\System32\drivers\VBoxGuest.sys");
         Check("Guest Additions driver file", File.Exists(driver), driver);
         string procs = string.Join(", ", Process.GetProcesses().Select(p => p.ProcessName)

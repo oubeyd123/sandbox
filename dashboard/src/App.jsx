@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { useApi } from "./api.js";
-import Icon from "./components/Icon.jsx";
 import History from "./pages/History.jsx";
 import Live from "./pages/Live.jsx";
 import Progress from "./pages/Progress.jsx";
@@ -24,9 +23,9 @@ function useRoute() {
 }
 
 const NAV = [
-  ["", "upload", "New scan"],
-  ["history", "history", "History"],
-  ["live", "live", "Live view"],
+  ["", "New scan"],
+  ["history", "History"],
+  ["live", "Live view"],
 ];
 
 export default function App() {
@@ -44,13 +43,12 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <span className="logo"><Icon name="shield" size={20} /></span>
-        <h1>Sandbox</h1>
+        <a className="brand" href="#/"><img src="/fennec.png" width="40" height="40" alt="" /><h1>Fennec</h1></a>
         <nav>
-          {NAV.map(([name, icon, label]) => (
+          {NAV.map(([name, label]) => (
             <a key={name} href={`#/${name}`} className={active === name ? "on" : ""}
               aria-current={active === name ? "page" : undefined}>
-              <Icon name={icon} size={15} /> {label}
+              {label}
             </a>
           ))}
         </nav>

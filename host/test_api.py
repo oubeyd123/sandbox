@@ -138,11 +138,11 @@ class ApiTest(unittest.TestCase):
                                                 "key": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\x"})])
             self.assertEqual(ws.receive_json()["type"], "events")
             found = ws.receive_json()
-            self.assertEqual((found["type"], found["verdict"]), ("detections", "malicious"))
+            self.assertEqual((found["type"], found["verdict"]), ("detections", "suspicious"))
             self.assertEqual(found["detections"][0]["mitre"], "T1547.001")
         stored = self.dash.get(f"/api/analyses/{analysis_id}/detections").json()
         self.assertEqual(stored[0]["event_ids"], [3])
-        self.assertEqual(self.dash.get(f"/api/analyses/{analysis_id}").json()["verdict"], "malicious")
+        self.assertEqual(self.dash.get(f"/api/analyses/{analysis_id}").json()["verdict"], "suspicious")
 
     def test_websocket_refuses_other_websites(self):
         analysis_id = self.hello()

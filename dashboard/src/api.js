@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 export async function getJson(url) {
   const reply = await fetch(url);
-  if (!reply.ok) throw new Error(reply.status === 404 ? "This scan does not exist." : `The sandbox answered ${reply.status}.`);
+  if (!reply.ok) throw new Error(reply.status === 404 ? "This scan does not exist." : `Fennec answered with an error (${reply.status}).`);
   return reply.json();
 }
 
@@ -18,7 +18,7 @@ export function useApi(url, every = 0) {
         if (!stopped) setState({ url, data, error: null });
       } catch (error) {
         // Keep the last data on screen while the backend is unreachable.
-        const message = error instanceof TypeError ? "The sandbox is not answering. Is main.py running?" : error.message;
+        const message = error instanceof TypeError ? "Fennec is not answering. Is main.py running?" : error.message;
         if (!stopped) setState((s) => ({ url, data: s.url === url ? s.data : null, error: message }));
       }
       if (!stopped && every) timer = setTimeout(load, every);
@@ -33,10 +33,10 @@ export function useApi(url, every = 0) {
 }
 
 // Sends the file to be analyzed; onProgress gets 0–1. Resolves to the analysis id.
-export function startScan(file, timeout, admin, fakeInternet, onProgress) {
+export function startScan(file, timeout, admin, fakeInternet, vm, onProgress) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.open("POST", `/api/scans?name=${encodeURIComponent(file.name)}&timeout=${timeout}&admin=${admin}&fake_internet=${fakeInternet}`);
+    request.open("POST", `/api/scans?name=${encodeURIComponent(file.name)}&timeout=${timeout}&admin=${admin}&fake_internet=${fakeInternet}${vm ? `&vm=${vm}` : ""}`);
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     request.onerror = () => reject(new Error("The upload failed. Is main.py still running?"));
@@ -48,7 +48,7 @@ export function startScan(file, timeout, admin, fakeInternet, onProgress) {
         // not JSON: use the general message below
       }
       if (request.status === 201) resolve(body.id);
-      else reject(new Error(typeof body.detail === "string" ? body.detail : `The sandbox answered ${request.status}.`));
+      else reject(new Error(typeof body.detail === "string" ? body.detail : `Fennec answered with an error (${request.status}).`));
     };
     request.send(file);
   });

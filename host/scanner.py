@@ -22,11 +22,16 @@ class Scanner:
     def busy(self):
         return self._busy
 
-    async def start(self, path, name, timeout, test_folder, as_admin=False, fake_net=True):
-        """Register the sample, start its analysis in the background and return its id."""
+    async def start(self, path, name, timeout, test_folder, as_admin=False, fake_net=True, vm=None):
+        """Register the sample, start its analysis in the background and return its id.
+
+        vm: the module of the hypervisor to use, or None for the current one.
+        """
         if self._busy:
             raise Busy
         self._busy = True  # before the first await, so two uploads cannot both pass
+        if vm:
+            self.orchestrator.vm = vm
         try:
             self.current = await asyncio.to_thread(self.orchestrator.prepare, path, timeout, test_folder, name, as_admin, fake_net)
         except BaseException:

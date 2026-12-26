@@ -1,17 +1,28 @@
 """Controls the lab VM through VBoxManage: state, restore, start, power off."""
 
+import os
 import re
+import shutil
 import subprocess
 import time
 
 import config
 
+LABEL = "VirtualBox"
 OFF_STATES = {"poweroff", "aborted"}
 SAVED_STATES = {"saved", "aborted-saved"}
+BUSY = re.compile(r"object is not ready|session is not locked|E_ACCESSDENIED", re.I)
 
 
 class VMError(Exception):
     """VBoxManage failed, or the VM did not reach the expected state."""
+
+
+def unavailable():
+    """Why this PC cannot use VirtualBox, or None."""
+    if os.path.exists(config.VBOXMANAGE) or shutil.which(config.VBOXMANAGE):
+        return None
+    return "VirtualBox is not installed"
 
 
 def _vbox(*args, timeout=120):
@@ -47,8 +58,23 @@ def _vbox_when_unlocked(*args, wait=30):
             time.sleep(1)
 
 
+def _read(*args, wait=20):
+    """Run a command that only reads, retrying while VirtualBox is switching the VM on or off.
+
+    In those moments it answers "The object is not ready" although nothing is wrong.
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            return _vbox(*args)
+        except VMError as error:
+            if not BUSY.search(str(error)) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.5)
+
+
 def _info():
-    return _vbox("showvminfo", config.VM_NAME, "--machinereadable")
+    return _read("showvminfo", config.VM_NAME, "--machinereadable")
 
 
 def _wait_for(states, timeout=60):
@@ -110,7 +136,7 @@ def readiness(snapshot=config.SNAPSHOT):
     if snapshot not in snapshots():
         return {"ready": False, "state": state(), "problems": [
             f"The clean snapshot {snapshot} does not exist yet. Shut the VM down and take it first."]}
-    info = _vbox("snapshot", config.VM_NAME, "showvminfo", snapshot)
+    info = _read("snapshot", config.VM_NAME, "showvminfo", snapshot)
     problems = []
     for number, setting in re.findall(r"^NIC (\d):\s+(.*)$", info, re.MULTILINE):
         if setting.strip() != "disabled" and "Host-only" not in setting:
@@ -142,5 +168,5 @@ def details():
         "memory_mb": value("memory"), "cpus": value("cpus"), "os_type": value("ostype"),
         "nic1": value("nic1"), "nic2": value("nic2"), "nic3": value("nic3"),
         "clipboard": value("clipboard"), "draganddrop": value("draganddrop"),
-        "virtualbox": _vbox("--version").strip(),
+        "hypervisor": f"VirtualBox {_vbox('--version').strip()}",
     }

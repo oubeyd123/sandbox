@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fileSize, useApi } from "../api.js";
 import FileAction from "../components/FileAction.jsx";
 import Icon from "../components/Icon.jsx";
 import ProcessGraph from "../components/ProcessGraph.jsx";
+import { Areas, Steps } from "../components/Story.jsx";
 import VerdictBadge from "../components/VerdictBadge.jsx";
-import { SEVERITY, baseName, clock, folderOf, mitreUrl } from "../events.js";
+import { VERDICTS, baseName, clock, folderOf } from "../events.js";
 
 const LIMIT = 500; // rows shown per table; the downloads have everything
 
@@ -62,43 +63,41 @@ const Ref = ({ id }) => <span className="mono muted">#{id}</span>;
 const WHO = { sample: ["chip accent", "This program"], outside: ["chip warn", "Another process"], unknown: ["chip", "Unknown"] };
 
 function Summary({ report }) {
+  const { story } = report;
   const { tree, flagged } = useMemo(() => graphOf(report), [report]);
   const [selected, setSelected] = useState(null);
+  const [area, setArea] = useState(null);
+  const picture = useRef(null);
   const node = tree.nodes.get(selected);
+  const via = report.process_tree.find((p) => p.guid === selected)?.via;
+  const showProcess = (pid) => {
+    const found = [...tree.nodes.values()].find((n) => n.pid === pid);
+    if (!found) return;
+    setSelected(found.key);
+    picture.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  };
   return (
     <>
-      <section className="card block">
-        <h3>What was found</h3>
-        {report.findings.length ? (
-          <ul className="findings">
-            {report.findings.map((f) => (
-              <li key={f.rule}>
-                <span className={`sev ${f.severity}`}><Icon name={SEVERITY[f.severity].icon} size={14} /> {SEVERITY[f.severity].label}</span>
-                <div>
-                  <strong>{f.title}</strong>{" "}
-                  {f.mitre && <a className="mitre" href={mitreUrl(f.mitre)} target="_blank" rel="noopener noreferrer">{f.mitre}</a>}
-                  <p>{f.why}</p>
-                  <p className="muted small">
-                    {f.processes.join(", ") || "This program"} · events {f.event_ids.slice(0, 6).map((e) => `#${e}`).join(", ")}
-                    {f.event_ids.length > 6 && ` and ${f.event_ids.length - 6} more`}
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : <p className="empty">{report.process_tree.length ? "Nothing suspicious was seen from this program." : "The program did not run, so nothing can be said about it."}</p>}
-      </section>
-      <section className="card block">
-        <h3>Process tree</h3>
-        {report.process_tree.length ? (
-          <>
-            <div className="result-graph"><ProcessGraph tree={tree} selected={selected} onSelect={setSelected} flagged={flagged} simple /></div>
-            {node && <p className="mono node-line">{node.commandLine || node.image}</p>}
-          </>
-        ) : <p className="empty">The program was not seen starting.</p>}
-      </section>
+      <Areas areas={story.areas} active={area} onPick={setArea} />
+      {story.started && (
+        <section className="card block">
+          <Steps story={story} fileName={report.analysis.file_name} area={area} onClear={() => setArea(null)} onProcess={showProcess} />
+        </section>
+      )}
+      {report.process_tree.length > 0 && (
+        <section className="card block" ref={picture}>
+          <h3>Programs that took part</h3>
+          <div className="result-graph"><ProcessGraph tree={tree} selected={selected} onSelect={setSelected} flagged={flagged} simple /></div>
+          {node ? (
+            <p className="node-line">
+              <strong>{node.name}</strong> {via && !["sample", "child"].includes(via) && <>was {via}. </>}
+              <span className="mono">{node.commandLine || node.image}</span>
+            </p>
+          ) : <p className="muted note">Click a program to see the command it was started with.</p>}
+        </section>
+      )}
       <details className="card block why-list">
-        <summary>Full reasoning for the verdict</summary>
+        <summary>Full reasoning, with event numbers</summary>
         <ul>{report.reasons.map((line, i) => <li key={i}>{line}</li>)}</ul>
       </details>
     </>
@@ -192,6 +191,7 @@ const STEP_LABELS = {
   sample_received: "Program received", vm_before_state: "VM before the reset", snapshot_restored_before: "Clean snapshot restored",
   vm_started: "VM started", agent_connected: "Windows ready", sample_started: "Program started",
   collection_ended: "Observation ended", vm_after_state: "VM after the scan", snapshot_restored_after: "Clean snapshot restored again",
+  fake_internet_started: "Fake internet started", fake_internet_off: "Fake internet off", fake_internet_stopped: "Fake internet stopped",
   vm_before_skipped: "VM reset skipped", vm_after_skipped: "VM reset skipped", failed: "Scan failed",
   reset_after_failed: "The reset after the scan failed",
 };
@@ -218,11 +218,11 @@ function Reset({ report }) {
 }
 
 const TABS = [
-  ["summary", "Summary", Summary, () => null],
+  ["summary", "What happened", Summary, () => null],
   ["files", "Files", Files, (r) => r.test_folder.changes.length],
-  ["network", "Network", Network, (r) => r.network.sample.length + r.network.fake_internet.requests.length],
-  ["timeline", "Timeline", Timeline, (r) => r.timeline.length],
-  ["reset", "VM reset", Reset, () => null],
+  ["network", "Internet", Network, (r) => r.network.sample.length + r.network.fake_internet.requests.length],
+  ["timeline", "Every event", Timeline, (r) => r.timeline.length],
+  ["reset", "Clean start proof", Reset, () => null],
 ];
 
 export default function Result({ id }) {
@@ -237,32 +237,49 @@ export default function Result({ id }) {
 
   const run = report.run;
   const Tab = TABS.find((t) => t[0] === tab)[2];
-  const still = (run.running_at_end || []).map((p) => `${p.name} (${p.pid})`).join(", ");
+  const tone = VERDICTS[a.status === "failed" && report.verdict === "clean" ? "inconclusive" : report.verdict]?.tone || "";
+  const facts = [
+    ["Scan", a.id],
+    ["Date", new Date(a.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })],
+    ["Size", fileSize(a.size)],
+    ["Ran for", run.elapsed_s == null ? "–" : `${run.elapsed_s} s${a.end_reason === "finished" ? ", ended by itself" : ""}`],
+    ["Ran as", run.rights || "Not recorded"],
+    ["Fake internet", !a.fake_net ? "Off" : report.reset_proof.steps.some((s) => s.step === "fake_internet_started") ? "On" : "Not running"],
+  ];
+  const { story } = report;
   return (
     <main className="page">
-      <section className="card hero">
-        <div className="hero-main">
-          <VerdictBadge scan={{ ...a, verdict: report.verdict }} big />
-          <h2>{a.file_name}</h2>
-          <p className="muted">
-            Scan {a.id} · {new Date(a.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })} · {fileSize(a.size)}
-            {a.end_reason === "finished" && ` · ended by itself after ${run.elapsed_s} s`}
-            {` · ran as ${run.rights || (a.as_admin ? "administrator" : "normal user")}`}
-            {` · fake internet ${a.fake_net ? "on" : "off"}`}
-          </p>
-          <p className="mono muted small sha">SHA-256 {a.sha256}</p>
+      <section className={`card hero ${tone}`}>
+        <div className="hero-top">
+          <div className="hero-main">
+            <p className="hero-file">{a.file_name}</p>
+            <VerdictBadge scan={{ ...a, verdict: report.verdict }} big />
+            <p className="hero-line">{story.headline}</p>
+            <p className="hero-advice">{story.advice}</p>
+          </div>
+          <div className="hero-actions">
+            <a className="button" href="#/">Scan another</a>
+            <a className="button primary" href={`/api/analyses/${id}/report.md`}><Icon name="download" size={15} /> Report</a>
+          </div>
         </div>
-        <div className="hero-actions">
-          <a className="button primary" href="#/"><Icon name="upload" size={15} /> Scan another</a>
-          <a className="button" href={`/api/analyses/${id}/report.md`}><Icon name="download" size={15} /> Report</a>
-          <a className="button" href={`/api/analyses/${id}/report.json`}><Icon name="download" size={15} /> JSON</a>
-          <a className="button" href={`#/live/${id}`}><Icon name="live" size={15} /> Raw events</a>
-        </div>
+        {(a.status === "failed" || story.limits.length > 0) && (
+          <div className="limits">
+            <strong>{report.verdict === "inconclusive" || a.status === "failed" ? "Why there is no clear answer" : "Keep in mind"}</strong>
+            <ul>
+              {a.status === "failed" && <li>{a.error}</li>}
+              {story.limits.map((line) => <li key={line}>{line}</li>)}
+            </ul>
+          </div>
+        )}
+        <details className="hero-details">
+          <summary>Scan details</summary>
+          <dl className="hero-facts">
+            {facts.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
+            <div className="wide"><dt>SHA-256</dt><dd className="mono">{a.sha256}</dd></div>
+          </dl>
+          <p className="hero-links"><a href={`#/live/${id}`}>Raw events</a> <a href={`/api/analyses/${id}/report.json`}>Download as JSON</a></p>
+        </details>
       </section>
-      {a.end_reason === "timeout" && (
-        <p className="notice"><Icon name="clock" /> Stopped by the {a.timeout_s} s time limit while still running: {still}. What it does later was not seen.</p>
-      )}
-      {a.status === "failed" && <p className="notice bad"><Icon name="alert" /> {a.error}</p>}
       {report.outside_activity.length > 0 && (
         <p className="notice info">
           <Icon name="warn" /> Another process, not started by this program, also changed test files. It does not count in the verdict.

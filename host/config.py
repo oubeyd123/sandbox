@@ -1,11 +1,19 @@
 """Settings for the host side of the sandbox."""
 
+import shutil
+import sys
 from pathlib import Path
 
 VBOXMANAGE = r"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
+if sys.platform != "win32":
+    VBOXMANAGE = shutil.which("VBoxManage") or "VBoxManage"
 
 VM_NAME = "windows 10"  # must match the name shown in VirtualBox exactly
 SNAPSHOT = "ReadyForAnalysis"
+# KVM (Linux): made by host/kvm/fennec-kvm.sh, which uses the same names.
+KVM_NAME = "fennec-win10"
+KVM_NETWORK = "fennec"
+KVM_URI = "qemu:///system"
 
 AGENT_API_HOST = "192.168.56.1"  # this PC on the host-only network
 AGENT_API_PORT = 8000

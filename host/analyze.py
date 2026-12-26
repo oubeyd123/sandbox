@@ -7,7 +7,7 @@ It resets the VM to the clean snapshot, runs the sample with a time limit, colle
 events, resets the VM again and writes host\\data\\reports\\<id>\\report.md and report.json.
 The live dashboard runs meanwhile on http://127.0.0.1:8001. Do not run main.py at the same time.
 
---no-vm skips VirtualBox and waits for any agent, for a test with simulate_vm.py.
+--no-vm skips the VM and waits for any agent, for a test with simulate_vm.py.
 """
 
 import argparse
@@ -20,6 +20,7 @@ import uvicorn
 
 import config
 import main
+import vms
 from orchestrator import Orchestrator
 
 SAFE_FOLDER = re.compile(r"^[A-Za-z]:\\[A-Za-z0-9 _.\\-]*$")
@@ -34,7 +35,7 @@ async def run(args, agent_app, dashboard_app, db, live):
     ]
     tasks = [asyncio.create_task(server.serve()) for server in servers]
     print(f"Live view: http://127.0.0.1:{args.dashboard_port}", flush=True)
-    orchestrator = Orchestrator(db, live, use_vm=not args.no_vm, headless=args.headless,
+    orchestrator = Orchestrator(db, live, use_vm=not args.no_vm, vm=vms.ALL[args.vm], headless=args.headless,
                                 keep_vm=args.keep_vm, snapshot=args.snapshot,
                                 say=lambda text: print(text, flush=True), fakenet=agent_app.state.fake_internet)
     try:
@@ -55,9 +56,11 @@ def main_cli():
                         help=f"folder in the VM to watch (default {config.TEST_FOLDER})")
     parser.add_argument("--boot-timeout", type=int, default=600, help="seconds to wait for the agent")
     parser.add_argument("--snapshot", default=config.SNAPSHOT)
-    parser.add_argument("--headless", action="store_true", help="no VirtualBox window")
+    parser.add_argument("--vm", choices=list(vms.ALL), default=vms.default(),
+                        help="hypervisor to use (default here: %(default)s)")
+    parser.add_argument("--headless", action="store_true", help="no VM window")
     parser.add_argument("--keep-vm", action="store_true", help="leave the VM running afterwards, to look at it")
-    parser.add_argument("--no-vm", action="store_true", help="do not control VirtualBox (simulator tests)")
+    parser.add_argument("--no-vm", action="store_true", help="do not control any VM (simulator tests)")
     parser.add_argument("--admin", action="store_true", help="run the sample as administrator")
     parser.add_argument("--no-fake-internet", action="store_true", help="give the VM no network at all")
     parser.add_argument("--agent-host", default=config.AGENT_API_HOST)

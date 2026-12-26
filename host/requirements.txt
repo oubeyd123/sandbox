@@ -6,4 +6,4 @@ websockets==17.4  # lets uvicorn serve the live WebSocket
 httpx==0.29.0
 requests
 psutil
-pywin32
+pywin32; sys_platform == "win32"

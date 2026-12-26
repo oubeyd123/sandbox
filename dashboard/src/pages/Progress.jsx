@@ -5,8 +5,6 @@ import { SEVERITY } from "../events.js";
 import { useLive } from "../useLive.js";
 
 const STAGES = ["Reset the VM", "Start Windows", "Prepare the program", "Run the program", "Reset and write the report"];
-const R = 88;
-const RING = 2 * Math.PI * R;
 
 // Which stage the logged steps have reached, and when it began.
 function stageOf(steps) {
@@ -62,45 +60,47 @@ export default function Progress({ id }) {
   };
 
   return (
-    <main className="page narrow progress">
+    <main className="page narrow">
       <h2 className="page-title">{analysis.file_name}</h2>
-      <div className={`ring ${counting ? "" : "busy"}`} role="timer"
-        aria-label={counting ? `${duration(left)} left` : `${STAGES[stage.index]}, ${duration(elapsed)}`}>
-        <svg width="200" height="200" viewBox="0 0 200 200" aria-hidden="true">
-          <circle cx="100" cy="100" r={R} className="ring-track" />
-          <circle cx="100" cy="100" r={R} className="ring-value" strokeDasharray={RING}
-            strokeDashoffset={counting ? RING * (1 - left / analysis.timeout_s) : RING * 0.75} />
-        </svg>
-        <div className="ring-text">
-          <strong>{duration(counting ? left : elapsed)}</strong>
-          <span className="muted">{counting ? "left" : "elapsed"}</span>
-        </div>
+      {error && <p className="notice bad">{error}</p>}
+      <div className="card run">
+        <section className="run-now">
+          <h3>{stopping ? "Stopping" : STAGES[stage.index]}</h3>
+          <div className="run-time" role="timer">
+            {duration(counting ? left : elapsed)} <span>{counting ? "left" : "elapsed"}</span>
+          </div>
+          <div className={`bar ${counting ? "" : "busy"}`}>
+            <span style={counting ? { width: `${100 * Math.min(1, elapsed / analysis.timeout_s)}%` } : undefined} />
+          </div>
+          <p className="muted">{stopping ? "Stopping and resetting the VM." : hint}</p>
+          <span className="spacer" />
+          <div className="progress-actions">
+            <a className="button" href={`#/live/${id}`}>Watch live</a>
+            {data.can_stop && stage.index < 4 && <button className="button" disabled={stopping} onClick={stop}>Stop scan</button>}
+            <span className="spacer" />
+            <span className="muted small">Total {duration(total)}</span>
+          </div>
+        </section>
+        <ol className="stages">
+          {STAGES.map((label, i) => (
+            <li key={label} className={i < stage.index ? "done" : i === stage.index ? "on" : ""}
+              aria-current={i === stage.index ? "step" : undefined}>
+              <span className="stage-dot">{i < stage.index && <Icon name="tick" size={11} />}</span> {label}
+            </li>
+          ))}
+        </ol>
       </div>
-      <p className="muted">{stopping ? "Stopping and resetting the VM." : hint}</p>
-
-      <ol className="stages">
-        {STAGES.map((label, i) => (
-          <li key={label} className={i < stage.index ? "done" : i === stage.index ? "on" : ""}
-            aria-current={i === stage.index ? "step" : undefined}>
-            <span className="stage-dot">{i < stage.index ? <Icon name="tick" size={14} /> : i + 1}</span> {label}
-          </li>
-        ))}
-      </ol>
 
       {detections.length > 0 && (
-        <div className="live-found" aria-live="polite">
-          {detections.map((d) => (
-            <span key={d.rule_id} className={`sev ${d.severity}`}><Icon name={SEVERITY[d.severity]?.icon || "warn"} size={13} /> {d.title}</span>
-          ))}
-        </div>
+        <section className="card live-found" aria-live="polite">
+          <h3>Seen so far</h3>
+          <div>
+            {detections.map((d) => (
+              <span key={d.rule_id} className={`sev ${d.severity}`}><Icon name={SEVERITY[d.severity]?.icon || "warn"} size={13} /> {d.title}</span>
+            ))}
+          </div>
+        </section>
       )}
-      {error && <p className="notice bad">{error}</p>}
-
-      <div className="progress-actions">
-        <a className="button" href={`#/live/${id}`}>Watch live</a>
-        {data.can_stop && stage.index < 4 && <button className="button" disabled={stopping} onClick={stop}>Stop scan</button>}
-        <span className="muted small">Total {duration(total)}</span>
-      </div>
     </main>
   );
 }

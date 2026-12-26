@@ -166,7 +166,7 @@ export const VERDICTS = {
   malicious: { label: "Malicious", icon: "alert", tone: "critical" },
   suspicious: { label: "Suspicious", icon: "warn", tone: "warning" },
   clean: { label: "No threats", icon: "check", tone: "good" },
-  inconclusive: { label: "Not completed", icon: "warn", tone: "neutral" },
+  inconclusive: { label: "Inconclusive", icon: "warn", tone: "neutral" },
 };
 
 // "T1547.001" → the technique's page on attack.mitre.org

@@ -14,7 +14,10 @@ export default function Scan({ scanner }) {
   const [sent, setSent] = useState(null); // upload progress 0–1 while sending
   const [error, setError] = useState(null);
   const input = useRef(null);
-  const { data: vm } = useApi("/api/vm", 15000);
+  const [picked, setPicked] = useState(null); // hypervisor chosen here; until then the server's
+  const { data: vms } = useApi("/api/vms");
+  const machine = picked || vms?.current;
+  const { data: vm } = useApi(machine ? `/api/vm?vm=${machine}` : "/api/vm", 15000);
   const { data: scans } = useApi("/api/scans", 5000);
 
   const choose = (files) => {
@@ -29,7 +32,7 @@ export default function Scan({ scanner }) {
     setError(null);
     setSent(0);
     try {
-      location.hash = `/scan/${await startScan(file, limit, admin, fakeInternet, setSent)}`;
+      location.hash = `/scan/${await startScan(file, limit, admin, fakeInternet, picked, setSent)}`;
     } catch (problem) {
       setError(problem.message);
       setSent(null);
@@ -46,68 +49,90 @@ export default function Scan({ scanner }) {
       )}
       {vm?.problems.map((problem) => <p key={problem} className="notice"><Icon name="warn" /> {problem}</p>)}
 
-      <div className={`drop ${over ? "over" : ""} ${file ? "has-file" : ""}`}
-        onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }}
-        onDrop={(e) => { e.preventDefault(); setOver(false); if (sent == null) choose(e.dataTransfer.files); }}>
-        <input ref={input} type="file" accept=".exe" aria-label="Program to analyze" hidden
-          onChange={(e) => { choose(e.target.files); e.target.value = ""; }} />
-        <span className="drop-icon"><Icon name={file ? "app" : "upload"} size={30} /></span>
-        {file ? (
-          <>
-            <strong className="drop-name">{file.name}</strong>
-            <span className="muted">{fileSize(file.size)}</span>
-            {sent == null && <button className="link" onClick={() => input.current.click()}>Choose another file</button>}
-          </>
-        ) : (
-          <>
-            <strong>Drop an .exe here</strong>
-            <button className="link" onClick={() => input.current.click()}>or choose a file</button>
-          </>
-        )}
-      </div>
-
-      {error && <p className="notice bad" role="alert"><Icon name="alert" /> {error}</p>}
-
-      <div className="scan-options">
-        <span id="limit-label" className="muted">Time limit</span>
-        <div className="segmented" role="group" aria-labelledby="limit-label">
-          {LIMITS.map(([seconds, label]) => (
-            <button key={seconds} className={limit === seconds ? "on" : ""} aria-pressed={limit === seconds}
-              onClick={() => setLimit(seconds)}>{label}</button>
-          ))}
+      <div className="card scan-form">
+        <div className={`drop ${over ? "over" : ""}`}
+          onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }}
+          onDrop={(e) => { e.preventDefault(); setOver(false); if (sent == null) choose(e.dataTransfer.files); }}>
+          <input ref={input} type="file" accept=".exe" aria-label="Program to analyze" hidden
+            onChange={(e) => { choose(e.target.files); e.target.value = ""; }} />
+          <img src="/fennec.png" width="104" height="104" alt="" />
+          <div className="drop-text">
+            <strong>{file ? file.name : "Drop an .exe here"}</strong>
+            <span className="muted">{file ? fileSize(file.size) : "It runs in the virtual machine, never on this PC."}</span>
+          </div>
+          {sent == null && <button className="button" onClick={() => input.current.click()}>{file ? "Change file" : "Choose a file"}</button>}
         </div>
-        <span className="spacer" />
-        <button className="primary" disabled={!file || blocked || sent != null} onClick={start}>
-          {sent != null ? `Sending ${Math.round(sent * 100)}%` : scanner?.busy ? "A scan is running" : "Start scan"}
-        </button>
+
+        {error && <p className="notice bad" role="alert"><Icon name="alert" /> {error}</p>}
+
+        {vms?.current && (
+          <div className="setting">
+            <span className="setting-text">
+              <strong id="vm-label">Virtual machine</strong>
+              <span className="muted small">
+                {vms.choices.filter((c) => c.unavailable).map((c) => `${c.unavailable}.`).join(" ")
+                  || "Which one runs the program. Each has its own clean snapshot."}
+              </span>
+            </span>
+            <div className="vm-choices" role="group" aria-labelledby="vm-label">
+              {vms.choices.map((c) => (
+                <button key={c.id} className={machine === c.id ? "on" : ""} aria-pressed={machine === c.id}
+                  disabled={sent != null || (Boolean(c.unavailable) && machine !== c.id)} title={c.unavailable || ""}
+                  onClick={() => setPicked(c.id)}>
+                  <img src={`/vm-${c.id}.png`} alt="" onError={(e) => { e.currentTarget.hidden = true; }} />
+                  <span className={c.id === "kvm" ? "in-logo" : ""}>{c.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="setting">
+          <span className="setting-text">
+            <strong id="limit-label">Time limit</strong>
+            <span className="muted small">The scan ends earlier if the program finishes.</span>
+          </span>
+          <div className="segmented" role="group" aria-labelledby="limit-label">
+            {LIMITS.map(([seconds, label]) => (
+              <button key={seconds} className={limit === seconds ? "on" : ""} aria-pressed={limit === seconds}
+                disabled={sent != null} onClick={() => setLimit(seconds)}>{label}</button>
+            ))}
+          </div>
+        </div>
+        <label className="setting">
+          <span className="setting-text">
+            <strong>Fake internet</strong>
+            <span className="muted small">
+              {fakeInternet
+                ? "The program believes it is online. Fennec answers and records its requests; nothing leaves this PC."
+                : "The VM has no network. A program that needs the internet may stop early."}
+            </span>
+          </span>
+          <input className="toggle" type="checkbox" role="switch" checked={fakeInternet} disabled={sent != null}
+            onChange={(e) => setFakeInternet(e.target.checked)} />
+        </label>
+        <label className="setting">
+          <span className="setting-text">
+            <strong>Run as administrator</strong>
+            <span className="muted small">
+              {admin
+                ? "Shows everything the program can do, but it can also attack the monitoring inside the VM."
+                : "The program runs as a normal user. Its attempts at admin actions are still seen."}
+            </span>
+          </span>
+          <input className="toggle" type="checkbox" role="switch" checked={admin} disabled={sent != null}
+            onChange={(e) => setAdmin(e.target.checked)} />
+        </label>
+        <div className="scan-submit">
+          <p className="muted small">The VM is reset to its clean snapshot first. Anything open in it is lost.</p>
+          <button className="primary" disabled={!file || blocked || sent != null} onClick={start}>
+            {sent != null ? `Sending ${Math.round(sent * 100)}%` : scanner?.busy ? "A scan is running" : "Start scan"}
+          </button>
+        </div>
       </div>
-      <label className="admin-switch">
-        <input type="checkbox" checked={fakeInternet} disabled={sent != null} onChange={(e) => setFakeInternet(e.target.checked)} />
-        <span>
-          <strong>Fake internet</strong>
-          <span className="muted small">
-            {fakeInternet
-              ? "On: the program believes it is online. Every server it contacts is answered by the sandbox and recorded; nothing leaves your PC."
-              : "Off: the VM has no network. A program that needs the internet may stop early."}
-          </span>
-        </span>
-      </label>
-      <label className={`admin-switch ${admin ? "on" : ""}`}>
-        <input type="checkbox" checked={admin} disabled={sent != null} onChange={(e) => setAdmin(e.target.checked)} />
-        <span>
-          <strong>Run as administrator</strong>
-          <span className="muted small">
-            {admin
-              ? "Shows everything the program can do, but it can also attack the sandbox. Use it for a program that seems to hold back."
-              : "Off: the program runs as a normal user. It can't touch the sandbox, and its attempts at admin actions are still seen."}
-          </span>
-        </span>
-      </label>
-      <p className="muted small">The VM goes back to its clean snapshot first. Anything open in it is lost.</p>
 
       {scans?.length > 0 && (
-        <section className="recent">
+        <section>
           <div className="section-head"><h3>Recent scans</h3><a href="#/history">See all</a></div>
           <div className="card"><ScanTable scans={scans.slice(0, 5)} /></div>
         </section>

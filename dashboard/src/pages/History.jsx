@@ -2,8 +2,8 @@ import { useState } from "react";
 import { useApi } from "../api.js";
 import ScanTable from "../components/ScanTable.jsx";
 
-const FILTERS = [["", "All"], ["malicious", "Malicious"], ["suspicious", "Suspicious"], ["clean", "No threats"], ["failed", "Not completed"]];
-const groupOf = (scan) => (scan.status === "failed" && !["malicious", "suspicious"].includes(scan.verdict) ? "failed" : scan.verdict);
+const FILTERS = [["", "All"], ["malicious", "Malicious"], ["suspicious", "Suspicious"], ["clean", "No threats"], ["inconclusive", "Inconclusive"]];
+const groupOf = (scan) => (scan.status === "failed" && !["malicious", "suspicious"].includes(scan.verdict) ? "inconclusive" : scan.verdict);
 
 export default function History() {
   const { data: scans, error } = useApi("/api/scans", 5000);
