@@ -182,7 +182,19 @@ def blind_spots(engine, analysis):
     if isinstance(detail, str):
         detail = json.loads(detail)
     late = ["the last events did not arrive before the observation ended"] if detail.get("events_missing") else []
-    return late + engine.blind_spots(analysis)
+    return late + not_started(detail) + engine.blind_spots(analysis)
+
+
+# Windows' own exit codes for a program it could not load: none of the program's code ran.
+LOAD_ERRORS = {0xC0000142: "a DLL failed to start", 0xC0000135: "a DLL is missing",
+               0xC0000139: "a function is missing in a DLL", 0xC000007B: "a file is not a valid program",
+               0xC0000138: "a function number is missing in a DLL"}
+
+
+def not_started(detail):
+    code = detail.get("root_exit_code")
+    why = LOAD_ERRORS.get(code & 0xFFFFFFFF) if isinstance(code, int) else None
+    return [f"Windows could not start the program (0x{code & 0xFFFFFFFF:08X}: {why}), so it did nothing"] if why else []
 
 
 def run_seconds(engine):

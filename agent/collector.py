@@ -249,6 +249,7 @@ class Mouse:
 
 
 ADMINISTRATORS = ("S-1-5-32-544", "S-1-5-114")  # Administrators; local account in Administrators
+LOGON_ID = 0xC0000000  # SE_GROUP_LOGON_ID: the group that stands for this logon session
 MEDIUM = "S-1-16-8192"  # the integrity level of a normal program
 
 
@@ -266,6 +267,18 @@ def limited_token():
     token = win32security.CreateRestrictedToken(own, win32security.DISABLE_MAX_PRIVILEGE, disable, None, None)
     win32security.SetTokenInformation(token, win32security.TokenIntegrityLevel,
                                       (win32security.ConvertStringSidToSid(MEDIUM), win32security.SE_GROUP_INTEGRITY))
+    # An elevated token gives what it creates to Administrators and SYSTEM only. The sample is neither
+    # now, so it could not open its own objects and died while loading (0xC0000142). Give them to the
+    # user and this logon instead.
+    user = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    owners = [user, win32security.ConvertStringSidToSid("S-1-5-18")]
+    owners += [sid for sid, attributes in win32security.GetTokenInformation(token, win32security.TokenGroups)
+               if attributes & LOGON_ID == LOGON_ID]
+    acl = win32security.ACL()
+    for sid in owners:
+        acl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, sid)
+    win32security.SetTokenInformation(token, win32security.TokenOwner, user)
+    win32security.SetTokenInformation(token, win32security.TokenDefaultDacl, acl)
     return token
 
 

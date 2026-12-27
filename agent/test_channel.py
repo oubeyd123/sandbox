@@ -85,7 +85,7 @@ class SenderTest(unittest.TestCase):
         sender.put([event(i=i) for i in range(50)])
         lines = port.wait(lambda found: len(found) == 51)
         self.assertEqual(lines[0], {"n": 0, "type": "hello", "v": 1, "run": "42", "computer": "PC",
-                                    "windows": "10.0.19045"})
+                                    "windows": "10.0.19045", "agent": channel.VERSION})
         self.assertEqual([line["n"] for line in lines], list(range(51)))
         self.assertEqual([line["event"]["data"]["i"] for line in lines[1:]], list(range(50)))
 

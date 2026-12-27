@@ -102,7 +102,7 @@ class Protocol:
         if item.get("v") != 1 or item.get("run") != self.run_id:
             self.refused = visible(event_schema.SURROGATE.sub("?", f"version {item.get('v')!r}, run {item.get('run')!r}"[:100]))
             raise ValueError("a hello for something else")
-        hello = Hello.model_validate({k: item[k] for k in ("computer", "windows") if k in item})
+        hello = Hello.model_validate({k: item[k] for k in ("computer", "windows", "agent") if k in item})
         if self.connected:
             self.extra_hellos += 1  # the agent started again: what it had not sent yet is gone
         else:

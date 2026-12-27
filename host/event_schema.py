@@ -54,6 +54,7 @@ class Event(BaseModel):
 class Hello(BaseModel):
     computer: _text(255) = ""
     windows: _text(255) = ""
+    agent: _text(40) = ""
 
 
 def sensor(what, ts, **data):
@@ -88,6 +89,7 @@ def agent_connected(db, live, hello):
     """An agent said hello: the waiting analysis is now running. Returns it, or None."""
     task = db.claim_waiting()
     if task:
-        db.log_step(task["id"], "agent_connected", computer=hello.computer, windows=hello.windows)
+        db.log_step(task["id"], "agent_connected", computer=hello.computer, windows=hello.windows,
+                    agent=hello.agent or None)
         live.publish(task["id"], {"type": "analysis", "analysis": task})
     return task

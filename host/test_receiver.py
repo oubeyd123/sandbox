@@ -149,7 +149,7 @@ class ReceiverTest(SocketCase):
         kept = self.receiver.evidence.read_bytes()
         self.assertEqual((kept, numbers["sha256"]), (raw, hashlib.sha256(raw).hexdigest()))
         step = next(s for s in self.db.get_steps(self.id) if s["step"] == "agent_connected")
-        self.assertEqual(step["detail"], {"computer": "PC", "windows": "10.0.19045"})
+        self.assertEqual(step["detail"], {"computer": "PC", "windows": "10.0.19045", "agent": None})
         self.assertIs(self.receiver.stop(), numbers)  # a second stop changes nothing
 
     def test_socket_lets_qemu_in(self):

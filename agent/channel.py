@@ -18,6 +18,7 @@ from pathlib import Path
 
 LABEL = "SBXJOB"
 PORT = r"\\.\COM1"
+VERSION = "1.5.0"  # of the agent, for the report
 MAX_LINE = 60_000   # bytes for one event; the host refuses lines of 64 KiB
 MAX_TEXT = 32_768   # characters in one text field, the host's limit
 MAX_IMAGE = 1024
@@ -80,7 +81,7 @@ class Sender(threading.Thread):
         super().__init__(daemon=True)
         self.port, self.max_events, self.max_bytes = port, max_events, max_bytes
         self.hello = {"type": "hello", "v": 1, "run": run, "computer": clean(computer, 255),
-                      "windows": clean(windows, 255)}
+                      "windows": clean(windows, 255), "agent": VERSION}
         self.number = 0
         self.queue = deque()  # (kind, event for a heartbeat or its encoded bytes, size)
         self.bytes = 0

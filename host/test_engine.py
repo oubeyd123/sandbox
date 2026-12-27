@@ -155,6 +155,13 @@ class CutShortTest(EngineCase):
         analysis_id = self.run_sample(ev("sensor_status", what="events_lost"), END)
         self.assertEqual(self.result(analysis_id)[:2], ("inconclusive", "finished"))
 
+    def test_program_that_windows_could_not_start_is_never_clean(self):
+        # Seen on the real VM: exit code 0xC0000142, no line of the program had run.
+        analysis_id = self.run_sample({**ev("sample_exit", 100, exit_code=-1073741502)}, END)
+        verdict, _, report = self.result(analysis_id)
+        self.assertEqual(verdict, "inconclusive")
+        self.assertIn("could not start the program (0xC0000142", " ".join(report["story"]["limits"]))
+
     def test_undisturbed_run_is_still_clean(self):
         self.assertEqual(self.result(self.run_sample(END))[:2], ("clean", "finished"))
 
