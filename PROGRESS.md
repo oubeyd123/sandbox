@@ -62,4 +62,5 @@ None of them touched the test folder. The baseline explains background activity;
 - The Windows image is unofficial (Ankh Tech build of Windows 10 Pro 22H2, 19045.6456).
 - KVM runs have no network, so online behaviour is not seen.
 - A process that fakes its parent is not detected.
+- Possible false alerts, not seen in any scan so far: a process that WMI starts by chance during a run is linked to the sample; and a harmless program that renames many of the original files and also writes a `README.txt` is rated malicious, because that looks like a ransom note.
 - An escape from the VM onto the host is not detected. Only harmless samples may be run.
