@@ -52,7 +52,11 @@ if [ -z "$zip" ]; then
 fi
 mkdir "$work/cd" "$work/sysmon"
 python3 -I -m zipfile -e "$zip" "$work/sysmon"
-cp "$work/sysmon/Sysmon64.exe" "$GUEST/check/check.cmd" "$GUEST/check/check.ps1" "$GUEST/sysmon-config.xml" "$work/cd/"
+# Microsoft has shipped this file as Sysmon64.exe and as sysmon64.exe.
+exe=$(find "$work/sysmon" -maxdepth 1 -iname sysmon64.exe -print -quit)
+[ -n "$exe" ] || fail "There is no Sysmon64.exe in $zip"
+cp "$exe" "$work/cd/Sysmon64.exe"
+cp "$GUEST/check/check.cmd" "$GUEST/check/check.ps1" "$GUEST/sysmon-config.xml" "$work/cd/"
 echo "Sysmon64.exe SHA-256: $(sha256sum "$work/cd/Sysmon64.exe" | cut -d' ' -f1)"
 xorriso -as mkisofs -quiet -J -r -V SBXCHECK -o "$work/check.iso" "$work/cd"
 
