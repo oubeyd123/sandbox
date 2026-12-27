@@ -5,6 +5,10 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 
+import rules
+
+TOOL_VERSION = "1.5.0"  # Fennec's own version; raise it with every release
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS analyses (
     id INTEGER PRIMARY KEY,
@@ -35,7 +39,7 @@ CREATE TABLE IF NOT EXISTS steps (
 # Columns added after the first version; added to an older database when it is opened.
 NEW_COLUMNS = {"test_folder": "TEXT", "sample_file": "TEXT", "end_reason": "TEXT", "end_detail": "TEXT",
                "as_admin": "INTEGER NOT NULL DEFAULT 0", "fake_net": "INTEGER NOT NULL DEFAULT 1",
-               "vm": "TEXT"}
+               "vm": "TEXT", "versions": "TEXT"}
 
 LIVE_MONITOR = "Live monitor"  # file_name of a session with no sample
 
@@ -194,6 +198,11 @@ class Database:
         """Analyses waiting for their turn, oldest first."""
         return self._query("SELECT * FROM analyses WHERE status='queued' ORDER BY id")
 
+    def _stamp_versions(self, analysis_id):
+        """Keep the versions of this program that made the run. Written once, when the run happens."""
+        self._conn.execute("UPDATE analyses SET versions=? WHERE id=? AND versions IS NULL",
+                           (json.dumps({"tool": TOOL_VERSION, "rules": rules.RULES_VERSION}), analysis_id))
+
     def claim_waiting(self):
         """Hand the oldest waiting analysis to the agent that just said hello, or return None."""
         with self._lock, self._conn:
@@ -203,6 +212,7 @@ class Database:
                 return None
             self._conn.execute("UPDATE analyses SET status='running', started_at=? WHERE id=?",
                                (now(), row[0]))
+            self._stamp_versions(row[0])
         return self.get_analysis(row[0])
 
     def finish(self, analysis_id, status, end_reason=None, end_detail=None, error=None):
@@ -211,6 +221,7 @@ class Database:
                 "UPDATE analyses SET status=?, ended_at=?, end_reason=?, end_detail=?, error=? WHERE id=?",
                 (status, now(), end_reason, json.dumps(end_detail) if end_detail is not None else None,
                  error, analysis_id))
+            self._stamp_versions(analysis_id)  # for a run that ended before the agent connected
 
     def log_step(self, analysis_id, step, **detail):
         """Record one step of an analysis (VM reset, start, end...) with the time it happened."""
