@@ -1,4 +1,4 @@
-"""The analysis report: report.json (complete) and report.md (to read).
+"""The analysis report: report.json (complete), report.html and report.md (to read).
 
 Built only from what is stored in the database, so it can be rebuilt at any time and comes
 out the same:
@@ -17,12 +17,13 @@ import sys
 from pathlib import Path
 
 import config
+import report_html
 import rules
 import story
 from db import Database
 
 VERDICT_TEXT = {"malicious": "MALICIOUS", "suspicious": "SUSPICIOUS", "clean": "NO THREAT DETECTED",
-                "inconclusive": "NO VERDICT (the analysis did not complete)"}
+                "inconclusive": "INCONCLUSIVE (not everything could be seen)"}
 SOURCE = {"file_access": "Security", "fs_change": "watcher", "baseline_file": "agent",
           "sample_start": "agent", "sample_exit": "agent", "sample_error": "agent",
           "fake_dns": "fake internet", "fake_http": "fake internet", "fake_tls": "fake internet",
@@ -33,6 +34,138 @@ SHORT_REASON = {"timeout": "time limit reached", "stopped": "stopped by the user
                 "run_limit": "limit for the whole run reached", "vm_stopped": "the VM switched off",
                 "host_error": "problem on this PC"}
 TIMELINE_LIMIT = 2000  # rows in report.md; report.json has them all
+
+
+SHA256 = re.compile(r"[0-9a-f]{64}", re.I)
+# Sensor events that say something about the sample, not that events are missing.
+NOT_A_GAP = {"agent_accessed", "fake_internet_limit"}
+KVM_LIMITS = [
+    "The Windows image is unofficial: the Ankh Tech build of Windows 10 Pro 22H2, 19045.6456. It was not checked "
+    "against Microsoft's own and may behave differently.",
+    "This VM has no network, so whatever a program does online was not seen."]
+PARENT_LIMIT = ("Sysmon reports the parent that a new process declares. A program that fakes its parent is not "
+                "detected, so its child can appear outside the sample's tree.")
+
+
+def without_network(analysis):
+    """True for a KVM run without a network card. There, a failed lookup is normal and hides nothing."""
+    return analysis.get("vm") == "kvm" and not analysis.get("fake_net", 1)
+
+
+def stated_limits(analysis):
+    """What holds for every run on this VM, whatever the sample did."""
+    return (KVM_LIMITS if analysis.get("vm") == "kvm" else []) + [PARENT_LIMIT]
+
+
+def collection_gaps(engine, analysis):
+    """Why events may be missing, one sentence each. With any, no process can be called Unrelated."""
+    detail = analysis.get("end_detail") or {}
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    gaps = list(detail.get("monitoring_problems") or [])
+    gaps += [text for text, e in zip(engine.sensor_problems(), engine.sensor_events)
+             if e["data"].get("what") not in NOT_A_GAP]
+    if detail.get("events_missing"):
+        gaps.append("the last events did not arrive before the observation ended")
+    lost = [f"#{c['id']}" for c in engine.changes if c["data"].get("action") in ("overflow", "watcher_error")]
+    if lost:
+        gaps.append(f"some changes in the test folder were lost ({', '.join(lost[:5])})")
+    if detail.get("forced_off") or analysis.get("end_reason") in ("run_limit", "vm_stopped", "host_error"):
+        gaps.append("the run was cut off, so its last events may be missing")
+    return gaps
+
+
+def versions(analysis, steps):
+    """What ran, as recorded during the run. Nothing is read from the PC as it is now."""
+    stored = json.loads(analysis.get("versions") or "{}")
+    step = {}
+    for s in steps:
+        step.setdefault(s["step"], s["detail"])
+    base = step.get("snapshot_restored_before") or step.get("vm_before_state") or {}
+    agent = step.get("agent_connected") or {}
+    uid = base.get("current_snapshot_uuid")
+    is_hash = bool(SHA256.fullmatch(str(uid or "")))
+    return {"tool": stored.get("tool"), "rules": stored.get("rules"), "agent": agent.get("agent"),
+            "windows": agent.get("windows"), "computer": agent.get("computer"),
+            "vm": base.get("vm"), "hypervisor": base.get("hypervisor"),
+            "base_image": base.get("current_snapshot"), "base_sha256": uid if is_hash else None,
+            "snapshot_id": None if is_hash else uid,
+            # What was written down when the base disk was sealed.
+            **{key: base.get(key) for key in ("base_windows_build", "base_variant", "base_defender",
+                                              "base_sealed_at", "base_tools")}}
+
+
+VERSION_LABELS = [("tool", "Fennec"), ("rules", "Detection rules"), ("agent", "Agent in the VM"),
+                  ("windows", "Windows build"), ("computer", "Computer name in the VM"), ("vm", "VM"),
+                  ("hypervisor", "Hypervisor"), ("base_image", "Base image"), ("base_sha256", "Base image SHA-256"),
+                  ("snapshot_id", "Snapshot ID"), ("base_windows_build", "Windows build of the base image"),
+                  ("base_variant", "Variant of the Windows image"), ("base_defender", "Microsoft Defender"),
+                  ("base_sealed_at", "Base image sealed (UTC)"), ("base_tools", "Tools in the base image")]
+OPTIONAL_VERSIONS = {"snapshot_id", "base_windows_build", "base_variant", "base_defender", "base_sealed_at", "base_tools"}
+
+
+def version_rows(r):
+    """(label, value) for every version; what was not recorded says so."""
+    rows = []
+    for key, label in VERSION_LABELS:
+        value = r["versions"].get(key)
+        if isinstance(value, dict):
+            value = ", ".join(f"{k} {v}" for k, v in sorted(value.items()))
+        if value or key not in OPTIONAL_VERSIONS:
+            rows.append((label, value or "not recorded"))
+    return rows
+
+
+class Actors:
+    """Names the process behind an event, and its relationship to the sample at that event."""
+
+    def __init__(self, engine, gaps):
+        self.engine, self.gap = engine, bool(gaps)
+        self.changes = {c["event_id"]: c for c in engine.folder_changes()}
+
+    def process(self, event_id):
+        change = self.changes.get(event_id)
+        return self.engine.procs.get(change["process"] if change else self.engine.owner.get(event_id))
+
+    def of(self, event_id, of_agent=False):
+        """of_agent: an event the agent wrote about the sample's first process."""
+        change = self.changes.get(event_id)
+        proc = self.process(event_id)
+        # A folder change is judged at the audit event that names its process.
+        at = change["evidence_id"] if change else event_id
+        if of_agent:
+            proc = self.engine.procs.get(self.engine.root)
+        name, why, link = self.engine.relation(proc, at, self.gap)
+        return {"name": proc["name"] if proc else rules.base_name(change["image"]) if change and change["image"] else None,
+                "pid": proc["pid"] if proc else change["pid"] if change else None,
+                "guid": proc["guid"] if proc else None, "start_event": proc["start_id"] if proc else None,
+                "relationship": name, "why": why, "link_event": link}
+
+    def chain(self, event_id):
+        proc = self.process(event_id)
+        return self.engine.chain(proc, self.gap) if proc else []
+
+
+def actor_text(actor):
+    """'x.exe PID 110 (start #12), Linked by #9': the same words in every report."""
+    if actor["pid"] is None:
+        return "process not known, Unknown"
+    start = f"start #{actor['start_event']}" if actor["start_event"] else "start not recorded"
+    link = f" by #{actor['link_event']}" if actor["link_event"] else ""
+    return f"{actor['name']} PID {actor['pid']} ({start}), {actor['relationship']}{link}"
+
+
+def chain_text(chain):
+    """'b.exe PID 110 (#12) ← child of a.exe PID 100 (#10)', up to the sample when it is known."""
+    parts = []
+    for i, step in enumerate(chain):
+        text = f"{step['name']} PID {step['pid']} (start #{step['start_event']}, {step['relationship']})"
+        parts.append(text)
+        if i < len(chain) - 1:
+            parts.append(" ← child of " if step["how"] == "child" else f" ← {step['how']}, by ")
+        elif step["how"] and step["how"] != "child":
+            parts.append(f" ← {step['how']}")
+    return "".join(parts)
 
 
 def monitoring_problems(engine, analysis):
@@ -78,7 +211,9 @@ def limits(verdict, analysis, end_detail, engine):
     if engine.vm_checks and verdict == "inconclusive":
         lines.append("It checked if it runs in a virtual machine and then did nothing special. It may be hiding "
                      "what it does on a real PC.")
-    if not analysis.get("fake_net", 1):
+    if without_network(analysis):
+        lines.append("This VM has no network, so a program that needs the internet may have stopped early.")
+    elif not analysis.get("fake_net", 1):
         lines.append("The fake internet was off, so a program that needs the internet may have stopped early.")
     return lines
 
@@ -235,13 +370,18 @@ def build(db, analysis_id):
     engine.test_folder = analysis.get("test_folder")
     engine.feed(rules.counted_events(analysis, events))
     verdict = final_verdict(engine, analysis)
+    steps = db.get_steps(analysis_id)
+    gaps = collection_gaps(engine, analysis)
+    actors = Actors(engine, gaps)
 
     # The process tree, from the root down.
     tree = []
 
     def walk(key, depth):
         proc = engine.procs[key]
-        tree.append({"depth": depth, "pid": proc["pid"], "ppid": proc["ppid"], "name": proc["name"],
+        relationship, why, link = engine.relation(proc, gap=bool(gaps))
+        tree.append({"relationship": relationship, "why": why, "link_event": link,
+                     "chain": engine.chain(proc, bool(gaps)), "depth": depth, "pid": proc["pid"], "ppid": proc["ppid"], "name": proc["name"],
                      "image": proc["image"], "command_line": proc["command_line"], "via": proc["via"],
                      "started": proc["started"], "start_event": proc["start_id"],
                      "ended": proc["ended"], "end_event": proc["end_id"], "guid": key})
@@ -259,17 +399,21 @@ def build(db, analysis_id):
             walk(proc["key"], 0)
 
     changes = engine.folder_changes()
+    for change in changes:
+        change["actor"] = actors.of(change["event_id"])
     counted = {"sample": 0, "outside": 0, "unknown": 0}
     for change in changes:
         counted[change["attribution"]] += 1
     groups, outside_ids = rules.outside_activity(engine)
     outside = []
     for ((pid, image), action), count in sorted(groups.items(), key=lambda g: -g[1]):
-        proc = engine.procs.get(engine.by_pid.get(pid))
-        outside.append({"pid": pid, "image": image, "action": action, "count": count,
+        proc = actors.process(outside_ids[(pid, image)][0])
+        actor = actors.of(outside_ids[(pid, image)][0])
+        outside.append({"actor": actor, "chain": actors.chain(outside_ids[(pid, image)][0]),
+                        "relationship": actor["relationship"],"pid": pid, "image": image, "action": action, "count": count,
                         "event_ids": outside_ids[(pid, image)][:20],
                         "parent_pid": proc["ppid"] if proc else None,
-                        "link_to_sample": "none: not a descendant of the sample and no injection from its tree"})
+                        "link_to_sample": ("none: " if actor["relationship"] == "Unrelated" else "not known: ") + actor["why"]})
 
     findings = []
     for rule_id, ids in engine.matches.items():
@@ -279,6 +423,8 @@ def build(db, analysis_id):
                        key=lambda p: (p[1] or 0))
         findings.append({"rule": rule_id, "title": rule.title, "severity": rule.severity, "mitre": rule.mitre,
                          "why": rule.why, "event_ids": ids,
+                         "evidence": [{"event_id": i, "actor": actors.of(i)} for i in ids if i in by_id],
+                         "actors": distinct_actors(actors, [i for i in ids if i in by_id]),
                          "pids": [p for _, p in procs],
                          "events": [event_ref(by_id[i]) for i in ids if i in by_id],
                          "processes": [f"{n} (PID {p})" for n, p in procs]})
@@ -299,14 +445,24 @@ def build(db, analysis_id):
         end_detail["late_events"] = sum(e["kind"] != "metrics" and e["id"] > end_detail["stopped_after_event"]
                                         for e in events)
 
+    network = network_activity(engine, events)
+    for row in network["sample"] + network["fake_internet"]["requests"]:
+        row["actor"] = actors.of(row["event_id"])
+    for row in network["others"]:
+        row["actor"] = actors.of(row["event_ids"][0])
+
     return {
         "analysis": {**{k: analysis.get(k) for k in ("id", "file_name", "sha256", "size", "status", "timeout_s",
                                                       "test_folder", "created_at", "started_at", "ended_at",
                                                       "end_reason", "error")},
-                     "as_admin": bool(analysis.get("as_admin")), "fake_net": bool(analysis.get("fake_net", 1))},
+                     "as_admin": bool(analysis.get("as_admin")), "fake_net": bool(analysis.get("fake_net", 1)),
+                     "vm": analysis.get("vm"), "no_network": without_network(analysis)},
         "verdict": verdict,
         "reasons": reasons(verdict, findings, counted, outside, {**analysis, "fake_started": any(
-            s["step"] == "fake_internet_started" for s in db.get_steps(analysis_id))}, end_detail, engine),
+            s["step"] == "fake_internet_started" for s in steps)}, end_detail, engine),
+        "collection_gaps": gaps,
+        "stated_limits": stated_limits(analysis),
+        "versions": versions(analysis, steps),
         "story": story.build(verdict, analysis, engine, findings, tree, by_id, end_detail,
                              limits(verdict, analysis, end_detail, engine)),
         "run": {"end_reason": analysis.get("end_reason"), **end_detail,
@@ -316,15 +472,27 @@ def build(db, analysis_id):
         "test_folder": {"path": analysis.get("test_folder"), "files_before": file_count,
                         "baseline_sha256": digest, "changes": changes, "counts_by_attribution": counted},
         "outside_activity": outside,
-        "network": network_activity(engine, events),
-        "reset_proof": {"steps": db.get_steps(analysis_id),
+        "network": network,
+        "reset_proof": {"steps": steps,
                         "previous_analysis": previous["id"] if previous else None,
                         "previous_baseline_sha256": previous_digest,
                         "same_folder_as_previous": (digest == previous_digest) if previous_digest and digest else None},
         "timeline": [{"ref": event_ref(e), "id": e["id"], "ts": e["ts"], "kind": e["kind"], "pid": e["pid"],
-                      "process": rules.base_name(e["image"]), "what": describe(e)} for e in timeline],
+                      "process": rules.base_name(e["image"]), "what": describe(e),
+                      "actor": actors.of(e["id"], e["kind"] in ("sample_start", "sample_exit", "sample_error"))} for e in timeline],
         "event_count": len(events),
     }
+
+
+def distinct_actors(actors, event_ids):
+    """The processes behind these events, each once, with the way up to the sample."""
+    found = {}
+    for i in event_ids:
+        actor = actors.of(i)
+        if actor["pid"] is not None:
+            found.setdefault((actor["guid"], actor["pid"], actor["start_event"], actor["relationship"]),
+                             {**actor, "chain": actors.chain(i)})
+    return list(found.values())
 
 
 def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
@@ -340,7 +508,7 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
     for f in serious:
         lines.append(f"{f['severity'].upper()}: {f['title']}"
                      + (f" ({f['mitre']})" if f["mitre"] else "") + f". {f['why']} "
-                     f"By {', '.join(f['processes']) or 'the sample'}; evidence {', '.join(f['events'][:8])}"
+                     f"By {'; '.join(actor_text(a) for a in f['actors']) or 'the sample'}; evidence {', '.join(f['events'][:8])}"
                      + (" …" if len(f["events"]) > 8 else "") + ".")
     together = rules.combination(engine.matches)
     if together and not any(f["severity"] == rules.HIGH for f in findings):
@@ -353,9 +521,15 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
                          f"{', '.join(f['processes']) or 'the sample'} ({', '.join(f['events'][:5])}).")
     for o in outside:
         lines.append(f"Not attributed to the sample: {o['count']} file(s) {o['action']} in the test folder by "
-                     f"{rules.base_name(o['image'])} (PID {o['pid']}), a process outside the sample's tree "
-                     f"(no parent link, no injection from the tree). Evidence #"
+                     f"{rules.base_name(o['image'])} (PID {o['pid']}), a process outside the sample's tree. "
+                     f"Relationship: {o['relationship']} ({o['actor']['why']}). Chain: {chain_text(o['chain'])}. Evidence #"
                      + ", #".join(str(i) for i in o["event_ids"][:8]) + ".")
+    if outside and not serious and all(o["relationship"] == "Unrelated" for o in outside):
+        lines.append("These changes are evidence against those processes, not against the sample, so they do not "
+                     "change its verdict.")
+    elif any(o["relationship"] == "Unknown" for o in outside):
+        lines.append("With events missing or a parent not recorded, a link between those processes and the sample "
+                     "cannot be ruled out: they are Unknown, not Unrelated.")
     if counted["unknown"]:
         lines.append(f"{counted['unknown']} change(s) in the test folder could not be tied to any process; "
                      "they are listed but not counted.")
@@ -395,7 +569,10 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
     if analysis.get("fake_started") and engine.root and not fake_answers and analysis.get("end_reason") != "failed":
         lines.append("The fake internet answered no domain lookup at all. If the sample uses the network, check "
                      "that the VM's DNS points to this PC (host\\finish-snapshot.ps1, or fennec-kvm.sh network, sets it).")
-    if not analysis.get("fake_net", 1):
+    if without_network(analysis):
+        lines.append("This VM has no network. A program that needs one may have stopped early; a lookup or "
+                     "connection that failed is normal here and does not change the verdict.")
+    elif not analysis.get("fake_net", 1):
         lines.append("The fake internet was off: the VM had no network, so a program that needs one may have "
                      "stopped early.")
     return lines
@@ -437,6 +614,11 @@ def markdown(r):
         add("")
     add("## Why\n")
     out += [f"- {md(line)}" for line in r["reasons"]]
+    if r["collection_gaps"]:
+        add("\n## Collection gaps\n")
+        out += [f"- {md(gap)}" for gap in r["collection_gaps"]]
+    add("\n## Limits of every run on this VM\n")
+    out += [f"- {md(limit)}" for limit in r["stated_limits"]]
     add("\n## Sample\n")
     add("| | |\n|---|---|")
     add(f"| File | {code(a['file_name'])} |\n| SHA-256 | `{a['sha256']}` |\n| Size | {a['size']} bytes |")
@@ -456,7 +638,9 @@ def markdown(r):
     if machine:
         add(f"| Virtual machine | {md(machine)} |")
     fake = r["network"]["fake_internet"]
-    if a.get("fake_net", True):
+    if a.get("no_network"):
+        add("| Network | none: this VM has no network |")
+    elif a.get("fake_net", True):
         add(f"| Fake internet | on: {fake['dns_answered']} DNS answers, "
             f"{len(fake['requests'])} request(s) by the sample's tree, "
             f"{sum(fake['other_requests'].values())} by other programs |")
@@ -480,7 +664,7 @@ def markdown(r):
         add("| Severity | Rule | MITRE | Processes | Evidence |\n|---|---|---|---|---|")
         for f in r["findings"]:
             evidence = ", ".join(f["events"][:6]) + (f" … ({len(f['events'])})" if len(f["events"]) > 6 else "")
-            add(f"| {f['severity']} | {f['title']} | {f['mitre'] or '–'} | {md(', '.join(f['processes'])) or '–'} | {evidence} |")
+            add(f"| {f['severity']} | {f['title']} | {f['mitre'] or '–'} | {md('; '.join(actor_text(x) for x in f['actors'])) or '–'} | {evidence} |")
     else:
         add("None.")
 
@@ -490,9 +674,10 @@ def markdown(r):
         for p in r["process_tree"]:
             state = f"ended #{p['end_event']}" if p["end_event"] else "STILL RUNNING at the end"
             via = "" if p["via"] in ("sample", "child") else f"  [{p['via']}]"
+            relation = p["relationship"] + (f" by #{p['link_event']}" if p["link_event"] else "")
             name = " ".join(str(p["name"]).split()).replace("`", "'")  # inside a code block: only ``` could end it
             add(f"{'    ' * p['depth']}{name}  PID {p['pid']}  (parent {p['ppid']})  "
-                f"started #{p['start_event']}, {state}{via}")
+                f"started #{p['start_event']}, {state}  {relation}{via}")
         add("```")
     else:
         add("The sample's process was not seen.")
@@ -504,21 +689,24 @@ def markdown(r):
     add(f"{len(tf['changes'])} change(s): {c['sample']} by the sample's tree, {c['outside']} by other processes, "
         f"{c['unknown']} by an unidentified process.\n")
     if tf["changes"]:
-        add("| Event | Time (UTC) | Change | Process | Attributed to | Evidence |\n|---|---|---|---|---|---|")
+        add("| Event | Time (UTC) | Change | Process | Attributed to | Relationship | Evidence |\n|---|---|---|---|---|---|---|")
         for ch in tf["changes"]:
             what = (f"renamed {code(ch['old_path'])} → {code(ch['path'])}" if ch["action"] == "renamed"
                     else f"{md(ch['action'])} {code(ch['path'])}")
             proc = f"{md(rules.base_name(ch['image']))} PID {ch['pid']}" if ch["pid"] is not None else "?"
             label = {"sample": "sample's tree", "outside": "**outside the tree**", "unknown": "unknown"}[ch["attribution"]]
-            add(f"| #{ch['event_id']} | {ch['ts']} | {what} | {proc} | {label} | "
+            who = ch["actor"]
+            relation = who["relationship"] + (f" by #{who['link_event']}" if who["link_event"] else "")
+            add(f"| #{ch['event_id']} | {ch['ts']} | {what} | {proc} | {label} | {relation} | "
                 f"{'#' + str(ch['evidence_id']) if ch['evidence_id'] else '–'} |")
 
     if r["outside_activity"]:
         add("\n## Activity in the VM not attributed to the sample\n")
-        add("| Process | Parent PID | Action | Count | Link to the sample | Events |\n|---|---|---|---|---|---|")
+        add("| Process | Parent PID | Action | Count | Relationship | Link to the sample | Chain of parents | Events |\n"
+            "|---|---|---|---|---|---|---|---|")
         for o in r["outside_activity"]:
             add(f"| {md(rules.base_name(o['image']))} PID {o['pid']} | {o['parent_pid']} | {md(o['action'])} | {o['count']} | "
-                f"{md(o['link_to_sample'])} | " + ", ".join(f"#{i}" for i in o["event_ids"][:8]) + " |")
+                f"{o['relationship']} | {md(o['link_to_sample'])} | {md(chain_text(o['chain']))} | " + ", ".join(f"#{i}" for i in o["event_ids"][:8]) + " |")
 
     net = r["network"]
     add("\n## Network\n")
@@ -549,12 +737,18 @@ def markdown(r):
             for o in net["others"]) + ".")
 
     add("\n## Timeline of the sample's tree\n")
-    add("| Event | Time (UTC) | Process | What |\n|---|---|---|---|")
+    add("| Event | Time (UTC) | Process | Relationship | What |\n|---|---|---|---|---|")
     for row in r["timeline"][:TIMELINE_LIMIT]:
-        add(f"| {row['ref']} | {md(row['ts'])} | {md(row['process'])} {row['pid'] if row['pid'] is not None else ''} | "
-            f"{md(row['what'])} |")
+        who = row["actor"]
+        relation = who["relationship"] + (f" by #{who['link_event']}" if who["link_event"] else "")
+        add(f"| {row['ref']} | {md(row['ts'])} | {md(who['name'] or row['process'])} "
+            f"{who['pid'] if who['pid'] is not None else ''} | {relation} | {md(row['what'])} |")
     if len(r["timeline"]) > TIMELINE_LIMIT:
         add(f"\nFirst {TIMELINE_LIMIT} of {len(r['timeline'])} rows; report.json has them all.")
+
+    add("\n## Versions, as recorded during the run\n")
+    add("| | |\n|---|---|")
+    out += [f"| {label} | {code(value)} |" for label, value in version_rows(r)]
 
     rp = r["reset_proof"]
     add("\n## VM reset (proof of a clean start)\n")
@@ -585,9 +779,11 @@ def write(db, analysis_id, folder=None):
     folder = folder or report_folder(db, analysis_id)
     folder.mkdir(parents=True, exist_ok=True)
     r = build(db, analysis_id)
-    (folder / "report.json").write_text(json.dumps(r, indent=1, ensure_ascii=False), encoding="utf-8")
-    (folder / "report.md").write_text(markdown(r), encoding="utf-8")
-    return {"json": folder / "report.json", "markdown": folder / "report.md"}
+    # backslashreplace: half a Unicode pair in a file name must not stop the report.
+    for name, text in (("report.json", json.dumps(r, indent=1, ensure_ascii=False)), ("report.md", markdown(r)),
+                       ("report.html", report_html.page(r))):
+        (folder / name).write_text(text, encoding="utf-8", errors="backslashreplace")
+    return {"json": folder / "report.json", "markdown": folder / "report.md", "html": folder / "report.html"}
 
 
 def main():

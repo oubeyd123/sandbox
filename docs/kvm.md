@@ -1,104 +1,73 @@
 # Fennec with KVM (Linux)
 
-Fennec can run its lab VM with **VirtualBox** or with **KVM**. KVM is part of Linux, so it is greyed out on Windows. The choice is on the scan page ("Virtual machine"), or `--vm kvm` / `--vm virtualbox` for `main.py` and `analyze.py`. Without a choice, Fennec takes VirtualBox if it is installed, otherwise KVM.
+This is the main way to run Fennec. Every scan gets its own throwaway virtual machine: a sealed Windows disk that never changes, an empty overlay on top of it, a disc that carries the sample in, and a serial port that carries the events out. The VM has no network card.
 
-A VirtualBox VM cannot be reused here: this guide makes a new one, once.
+> **State on 27 December 2026.** The parts below are written and tested against simulated tools. Results on the real VM are recorded in [PROGRESS.md](../PROGRESS.md); a line there that says "not run on the real VM yet" means exactly that.
 
-> The KVM part was tested against a simulated `virsh` only, not yet on a real Linux PC. If a step stops, its message says where.
+The settings of the VM are in [vm-configuration.md](vm-configuration.md). The older VirtualBox setup still exists and is described there too.
 
-## 1. Install
+## How a scan works
 
-Debian or Ubuntu:
-
-```bash
-sudo apt install qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virt-viewer nftables xorriso openssl python3-venv
-sudo usermod -aG libvirt $USER
+```
+Linux host (trusted)                          Windows 10 VM sbx-<run> (hostile, thrown away)
+job.iso: sample + job.json  ----------------> read-only CD drive --> agent --> runs the sample
+overlay.qcow2 on the sealed base  ----------> disk                     |  reads Sysmon, the Security log
+events.sock  <-------- COM1 (one direction) <--------------------------'  and the test folder
 ```
 
-Fedora: `sudo dnf install @virtualization virt-viewer nftables xorriso openssl`, then the same `usermod`.
+1. Fennec checks that the PC and the base are ready. Any problem refuses the scan and is shown.
+2. It powers off leftover `sbx-<number>` VMs and deletes their folders.
+3. It creates `overlay.qcow2` and `job.iso` in the run's own folder and listens on `events.sock`.
+4. It starts the VM with `virsh create`. Such a VM is transient: libvirt keeps no definition of it.
+5. The agent reads the job from the disc, checks the sample's SHA-256, records the test folder and starts the sample as a normal user.
+6. Events arrive as numbered lines. A missing or damaged line is reported as lost events, and the verdict can then not be "no threat detected".
+7. The run ends when every process of the sample has ended, at the time limit, when you stop it, or 420 seconds after the VM started. Fennec ends it by cutting the power; it never sends a command into a running VM.
+8. The run's folder is deleted and the report is written.
 
-Log out and in again. Then, in the project folder:
+## Files
 
-```bash
-python3 -m venv host/.venv
-host/.venv/bin/pip install -r host/requirements.txt
-(cd dashboard && npm install && npm run build)
-sudo bash host/kvm/fennec-kvm.sh check
-```
+| Path | What it is |
+|---|---|
+| `/var/lib/sbx/base/win10-lite-v1.qcow2` | The sealed base disk. Owned by root, mode 0444, never started after sealing |
+| `/var/lib/sbx/base/win10-lite-v1.json` | Its SHA-256, Windows build, variant and tool versions |
+| `/var/lib/sbx/runs/<run>/` | Overlay, job disc and socket of one run. Deleted afterwards |
+| `host/kvm/run.xml` | The VM definition every run is made from |
+| `host/data/` | Database, evidence and reports |
 
-`dashboard/dist` can also be copied from a PC where it is already built; Node.js is then not needed. Continue when `check` says PASSED.
+## Prepare it once
 
-## 2. The closed network
+Needed on the host: KVM, libvirt, `qemu-img`, `xorriso`, `virt-viewer`, Python 3 and, to build the samples, `mcs` (Mono). Nested virtualization must be off and AppArmor on. Your user must be in the group `libvirt`.
 
-```bash
-sudo bash host/kvm/fennec-kvm.sh network
-```
+1. **Check `win10-lite`.** With that VM shut off, as a normal user: `bash host/kvm/check-win10.sh`. It works on a copy and tests the serial port, Sysmon and the recording of renames.
+2. **Copy it.** `sudo bash host/kvm/fennec-kvm.sh import` copies the disk and defines a maintenance VM named `sbx-setup`. The VMs `win10` and `win10-lite` are never changed.
+3. **Install Fennec's part inside the copy** from the setup disc (`sudo bash host/kvm/fennec-kvm.sh cd`). The VM has no internet, so the disc holds everything: Python, its packages and Sysmon, each checked by hash.
+4. **Restart `sbx-setup` once** and confirm that Windows reaches the desktop and starts the agent with nobody touching it. Then shut it down.
+5. **Seal it.** `sudo bash host/kvm/fennec-kvm.sh seal` writes the disk as one file without a backing file, hashes it and makes it read-only.
 
-It makes the network `fennec` (192.168.56.0/24, this PC is 192.168.56.1) with no way out. The firewall lets the VM reach only the agent port, the fake internet's ports and ping, and blocks connections from the PC to the VM. It also lets normal programs on this PC use ports from 21 up, so that Fennec does not need root.
-
-VirtualBox's host-only network uses the same address: if VirtualBox is on this PC too, only one of the two networks can be on.
-
-## 3. The VM
-
-You need a Windows 10 64-bit ISO.
-
-```bash
-sudo bash host/kvm/fennec-kvm.sh create ~/Downloads/Windows10.iso
-sudo bash host/kvm/fennec-kvm.sh internet on
-virsh -c qemu:///system start fennec-win10
-virt-viewer -c qemu:///system fennec-win10
-```
-
-Install Windows with a local account that is an administrator. Give the PC and the user ordinary names, without "lab", "test" or "sandbox". Do not install the virtio tools: they are not needed, and they reveal the VM.
-
-Defaults: 4 processors, 4096 MB, 100 GB. To change them: `sudo FENNEC_CPUS=2 FENNEC_MEMORY=6144 bash host/kvm/fennec-kvm.sh create ...`
-
-## 4. Fennec's part inside Windows
-
-On the Linux PC:
-
-```bash
-sudo bash host/kvm/fennec-kvm.sh cd
-cd host && .venv/bin/python main.py
-```
-
-In the VM, in PowerShell **as administrator** (`D:` is the setup CD):
-
-1. `powershell -ExecutionPolicy Bypass -File D:\setup.ps1` installs Python and Sysmon. This needs the internet.
-2. Shut Windows down. On the Linux PC: `sudo bash host/kvm/fennec-kvm.sh internet off`, then start the VM again.
-3. Turn off Tamper Protection in Windows Security.
-4. `powershell -ExecutionPolicy Bypass -File D:\update-vm.ps1` installs the agent, prepares the clean state and shuts Windows down. `main.py` must be running.
-
-## 5. The clean snapshot
-
-With Windows shut down:
-
-```bash
-sudo bash host/kvm/fennec-kvm.sh finish
-```
-
-It ejects the CD, removes the internet card and takes the snapshot `ReadyForAnalysis`.
-
-## 6. Scan
+## Scan
 
 ```bash
 cd host && .venv/bin/python main.py
 ```
 
-Open http://127.0.0.1:8001, choose **KVM** and drop an `.exe`. The page warns if the snapshot is not isolated. First try `samples/01_*.exe` to check everything.
+Open http://127.0.0.1:8001, choose **KVM** and drop an `.exe`. From the command line, with `main.py` stopped: `.venv/bin/python analyze.py --vm kvm file.exe`.
+
+`win10` and `win10-lite` must be shut off during a scan. The longest time limit is 300 seconds, because the whole run ends after 420.
+
+## What KVM runs cannot see
+
+These limits are printed in every KVM report:
+
+- The Windows image is unofficial: the Ankh Tech build of Windows 10 Pro 22H2, 19045.6456.
+- This VM has no network. A domain lookup or connection fails, is listed as an attempt, and does not change the verdict by itself. What a program would do online is not seen.
+- Sysmon reports the parent that a new process declares. A faked parent is not detected.
 
 ## Problems
 
 | What you see | What to do |
 |---|---|
-| KVM greyed out | The reason is written under "Virtual machine" |
-| "This PC has no address 192.168.56.1" | `sudo bash host/kvm/fennec-kvm.sh network` |
-| "authentication unavailable" or "permission denied" from virsh | You are not in the group `libvirt`, or did not log in again |
-| The scan stays on "Starting Windows" | Is the agent installed (step 4)? Was the snapshot taken after it? |
-| Some fake internet ports could not be used | Another program (a web or mail server) uses them on this PC |
-
-## What differs from VirtualBox
-
-- There are no Guest Additions, no USB, no sound, no shared clipboard and no shared folder.
-- libvirt gives snapshots no UUID. The report shows the snapshot's name and creation time as proof of the reset.
-- The hardware names are a Dell's, the disk a Samsung's, the network card an Intel's, and the CPU's hypervisor flag is off. A sample can still find QEMU's PCI devices and ACPI tables.
+| "The sealed base disk ... does not exist yet" | Do steps 2 to 5 above |
+| "The base disk has changed since it was sealed" | Do not scan. Find out why, then import and seal again |
+| "Shut down win10-lite first" | Shut that VM down inside Windows |
+| "Nested virtualization is on" | It must be off in the `kvm_intel` or `kvm_amd` module |
+| The agent did not connect | Windows stopped at a password screen, or the agent does not start at login. Repeat step 4 with a new copy |

@@ -3,7 +3,9 @@
 **Situation.** A report attributes 30 renames to the launched file, but the trace shows that another process did them.
 **Test trace.** The initial process is PID 100, its child is PID 110, and PID 900 is outside their tree. The 30 renames come from PID 900.
 
-The trace is reproduced in `host/test_rules.py` (`SampleModeTest`) and in the simulator (`simulate_vm.py --scenario audit`), so the answers below are checked by tests.
+**Short answer.** The process that did the renames is PID 900, not the launched file. If PID 900 is outside the sample's tree, the 30 renames do not count against the sample: the verdict goes from **Malicious** to **No threat detected**, or to **Inconclusive** if any events are missing. If PID 900 is in the tree, or linked to it by evidence, the verdict stays Malicious and the report names PID 900 as the actor.
+
+The trace is reproduced in `host/test_rules.py` (`SampleModeTest`), `host/test_report.py` (`RelationshipTest`) and the simulator (`simulate_vm.py --scenario audit`), so the answers below are checked by tests with made-up events. The run on the real VM (test T3) is tracked in [PROGRESS.md](../PROGRESS.md).
 
 ## 01 Relations between the processes, and who did the renames
 
@@ -11,7 +13,7 @@ How the sandbox rebuilds the tree:
 
 1. **The root is known exactly.** The agent starts the sample itself and reports its PID (event `sample_start`). The root is the Sysmon "process created" event (event 1) for that PID, here **PID 100**.
 2. **The children come from Sysmon's parent links**, using the process GUIDs (`ProcessGuid` / `ParentProcessGuid`). A GUID is unique to one process, even if Windows reuses its PID later. PID 110 has PID 100 as its parent, so it is in the tree.
-3. **PID 900** has no parent link to 100 or 110: it was already running, or another process started it. So it is **outside the tree**.
+3. **PID 900** has no parent link to 100 or 110: it was already running, or another process started it. No other recorded event ties it to them either. So it is **outside the tree**.
 
 How each rename is attributed:
 
@@ -21,36 +23,55 @@ How each rename is attributed:
 - An event is attributed to the sample only if its process was in the tree at that moment. So the 30 renames are labelled **"outside the tree"**, not "sample".
 
 ```
-challenge.exe  PID 100  (parent 5012 = the agent)
-    challenge.exe  PID 110  (parent 100)
-other.exe      PID 900  (parent 820)   ← outside the tree: 30 renames
+challenge.exe  PID 100  (parent 5012 = the agent)   Sample
+    challenge.exe  PID 110  (parent 100)            Descendant
+other.exe      PID 900  (parent 820)                Unrelated: 30 renames
 ```
 
-## 02 What this trace alone says about the sample
+Every important event in the report names its actual process (name, PID and start event; the GUID is in `report.json` and the process tree) and one of five relationships. The findings and the outside activity also show the chain of parents.
 
-Nothing incriminating:
+| Relationship | Meaning | Counts for the verdict? |
+|---|---|---|
+| **Sample** | The process the agent started | Yes |
+| **Descendant** | Its chain of parents leads to the sample | Yes |
+| **Linked** | Not a descendant, but one recorded event ties it, or a process it descends from, to the tree. The report cites that event | Yes, from that event on |
+| **Unrelated** | No link was recorded, and no events are known to be missing | No |
+| **Unknown** | No link was recorded, but events are missing, or the start or parent of the process was never recorded | No. Missing events also rule out "no threat detected" |
 
-- The renames are evidence against PID 900, not against the sample.
-- Observed **in** the VM does not mean caused **by** the sample. Another program, a Windows service, or the leftover of a previous run could be responsible.
-- The verdict is built only from rules matched by processes in the sample's tree. Here none matched, so the verdict is **"no threat detected"**. The report still lists the 30 renames in a separate section, "Activity in the VM not attributed to the sample", with the PID, the parent PID and the event IDs. They are visible, but not counted.
+## 02 How the verdict changes
 
-**When would the verdict change?** Only with evidence that links PID 900 to the sample:
+The 30 renames give the files a new extension, so they match the rule "Mass renaming" (high) if their process counts as the sample's.
 
-- **Injection:** Sysmon event 8 shows a thread created in PID 900 by PID 100 or 110. PID 900 then joins the tree from that moment ("injected by …"). Renames after that point count, and the verdict becomes **malicious** (mass renaming plus code injection). Renames before the injection still don't count. This case is tested: `test_outside_process_joins_the_tree_only_after_injection`.
-- **Indirect launch:** PID 900 was started through a service, a scheduled task or WMI that the sample created. That is visible as its own findings ("Scheduled task created", …) on the sample's tree. PID 900's renames are then a lead to check by hand, not an automatic attribution.
+| What the trace shows about PID 900 | Relationship | Verdict |
+|---|---|---|
+| It descends from PID 100 or 110 | Descendant | **Malicious.** The report names PID 900 as the actor, not the launched file |
+| PID 100 or 110 started a thread inside it (Sysmon event 8) | Linked, from the injection on | **Malicious**, for the injection and for the renames after it. Renames before the injection do not count |
+| The tree caused its start through WMI, a scheduled task, a service, a Run key or a file it wrote | Linked, citing the event | **Malicious** |
+| None of these, and no events are missing | Unrelated | The renames drop out of the argument. With nothing else against the sample: **No threat detected** |
+| None of these, but events are missing (lost events, Sysmon stopped, silent agent) | Unknown | **Inconclusive** if nothing else was found. The missing link proves nothing here |
 
-Without such a link, the right conclusion is the one above. A report that blames the sample for these renames would be a false alert, which the grading counts against us.
+Other findings against the sample's own tree keep their weight in every row.
+
+In the test trace, PID 900 is Unrelated. The renames are evidence against PID 900, not against the sample. Observed **in** the VM does not mean caused **by** the sample. The report still lists the 30 renames under the activity that is not the sample's, with the PID, the chain of parents and event numbers: visible, but not counted. A report that blames the sample for them would be a false alert.
+
+**Indirect launches are linked automatically.** Nobody has to check them by hand. The tool compares each new process with:
+
+- the commands the tree issued (`schtasks /tr`, `sc binPath=`, `wmic process call create`) and the service and Run key values it wrote;
+- the programs and scripts the tree wrote or downloaded;
+- the parent `WmiPrvSE.exe`, while the tree is running. This is the weakest evidence: any process that WMI starts during that time is linked, because the trace does not say who asked for it.
+
+**What this cannot see.** Sysmon reports the parent that a process declares. If the sample fakes the parent of PID 900 and none of the evidence above exists, PID 900 appears as Unrelated. Every report states this limit.
 
 ## 03 Analysis ended by the time limit before the program finished
 
-- `analyze.py` starts the clock when the sample starts. It ends the observation either when every process of the tree has ended (Sysmon event 5 for each), or when the time limit (`--timeout`, default 120 s) is reached.
-- At that moment it records the processes of the tree **that have no "process ended" event yet**.
+- The clock starts when the sample starts. The observation ends either when every process of the tree has ended (Sysmon event 5 for each), or when the time limit (`--timeout`, default 120 s) is reached.
+- At that moment the tool records the processes of the tree **that have no "process ended" event yet**.
 - If any are left, the report says so in four places:
-  - next to the verdict: "observation incomplete (time limit reached)"
-  - in the reasons: "INCOMPLETE: the time limit of N s ended the observation before the program ended (still running: challenge.exe (PID 100), …). Behaviour after that was not observed, so the verdict covers the observed period only and cannot be "no threat detected"."
-  - in the process tree: "STILL RUNNING at the end" for each such process
+  - as the reason for the end of the observation: "time limit reached"
+  - in the reasons: "INCOMPLETE: the time limit of N s ended the observation before the program ended (still running: challenge.exe (PID 100), …)"
+  - in the process tree: "still running at the end" for each such process
   - in `report.json`: `"end_reason": "timeout"` and `run.running_at_end` (PID, name, the event ID of its start)
 - The verdict is then "inconclusive" unless a rule matched: what was found still counts. The same holds when the user stops the scan (`stopped`), the limit for the whole run passes (`run_limit`), the VM switches off (`vm_stopped`) or this PC sleeps or crashes (`host_error`).
 - If the program ended in time, the report says "COMPLETE" and gives the duration and the exit code.
 
-**Criterion:** an event observed in the VM is not necessarily attributable to the sample. The tool enforces it by construction: the verdict reads only events whose process is in the sample's tree.
+**Criterion:** an event observed in the VM is not necessarily attributable to the sample. The tool enforces it by construction: the rules count only events whose process is in the sample's tree.

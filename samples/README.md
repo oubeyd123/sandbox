@@ -1,11 +1,15 @@
 # Test samples
 
-Harmless programs that imitate incidents, to check the sandbox's verdicts. They refuse to run
-outside the VirtualBox VM, and only change the fake files in `C:\TestData` (03 also adds
-a login entry and a task for Notepad, 04 writes a small script into Temp). Resetting the VM undoes everything.
+Harmless programs that imitate incidents, to check the sandbox's verdicts. All but `00_nothing`, which
+does nothing at all, refuse to run outside the lab VM (KVM or VirtualBox). They work on the fake files in
+`C:\TestData`; some also add entries such as a login entry or a task for Notepad, or a small script in Temp.
+Resetting the VM undoes everything.
+
+The expected verdicts follow from the rules. Results on the real VM are recorded in [PROGRESS.md](../PROGRESS.md).
 
 | Sample | What it does | Expected verdict | Expected detections |
 |---|---|---|---|
+| `00_nothing` | starts and exits at once: shows Windows' own background activity (T14) | clean | none |
 | `01_ransomware_like` | renames all files to `.locked`, leaves a note | malicious | mass renaming, ransom note |
 | `02_wiper_like` | deletes all files | malicious | mass deletion |
 | `03_persistence` | starts Notepad at every login | malicious | Run key, scheduled task |
@@ -22,12 +26,35 @@ a login entry and a task for Notepad, 04 writes a small script into Temp). Reset
 | `14_downloader` | downloads `updater_tool.exe` (the fake internet sends a harmless stand-in) and runs it | malicious | downloads a program, runs what it downloaded |
 | `15_exfil` | uploads `Documents\Contacts.csv` from the test folder to a server | malicious | sends test-folder files away |
 | `16_vm_check` | measures the hiding: lists which VM signs it finds and posts the list to the fake internet | clean | network attempt (info); its list is in the report's Network section |
+| `21_reset_marker_write` | first half of the reset test (T1): writes `RESET_MARKER.txt` and a login entry for Notepad | suspicious | Run key, folder changes (info) |
+| `22_reset_marker_check` | second half, run right after 21: creates `RESET_OK.txt` if neither is there, otherwise `RESET_FAILED.txt` | clean, with `RESET_OK.txt` added | folder changes (info) |
+| `23_child_renames_30` | creates 30 files, then a **child** gives all 30 a new extension (T2) | clean | folder changes (info): 30 renames by the child, marked Descendant |
+
+`17` to `20` chain several behaviours; see the main [README](../README.md).
+
+**Why 23 is clean.** The mass renaming rule counts only files that were in the folder before the program
+started, and these 30 are its own. The sample tests attribution, not the verdict. For a child that renames
+original files, use `05_child_does_it` (malicious).
+
+**Without a network card (KVM)**, `10`, `14`, `15`, `16`, `19` and `20` cannot do their online part: nothing is
+downloaded or sent, and only the attempts are listed. The table gives the results with the fake internet of the
+VirtualBox VM. On KVM, `14` and `15` lose the findings that need an answer from a server; record what they
+really give there.
 
 11 to 13 try to escape the sandbox's watch. Before the fix, 11 and 12 came out clean:
 their renames were made by processes the sample was not the parent of.
 
-Analyze one:
+## Build and analyze
 
-    cd C:\sandbox\host; .\.venv\Scripts\python analyze.py ..\samples\01_ransomware_like.exe --timeout 60
+On Linux, with Mono's compiler. Never run the results on the host, not even with Wine.
 
-Rebuild after editing `source\`: `powershell -ExecutionPolicy Bypass -File C:\sandbox\samples\build.ps1`
+```bash
+mkdir -p samples/built
+for s in samples/source/*_*.cs; do
+  mcs -nologo -optimize -r:System.Management.dll -out:"samples/built/$(basename "$s" .cs).exe" "$s" samples/source/Lab.cs
+done
+cd host && .venv/bin/python analyze.py --vm kvm ../samples/built/01_ransomware_like.exe --timeout 60
+```
+
+On Windows: `powershell -ExecutionPolicy Bypass -File samples\build.ps1`, then in `host`:
+`.\.venv\Scripts\python analyze.py ..\samples\01_ransomware_like.exe --timeout 60`
