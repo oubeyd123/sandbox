@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import rules
 
-TOOL_VERSION = "1.5.0"  # Fennec's own version; raise it with every release
+TOOL_VERSION = "1.6.0"  # Fennec's own version; raise it with every release
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS analyses (
@@ -105,8 +105,9 @@ class Database:
             "end_reason, end_detail, error FROM analyses WHERE sha256 IS NOT NULL ORDER BY id DESC LIMIT ?",
             (limit,))
         found = {}
-        for d in self._query("SELECT analysis_id, title, severity FROM detections WHERE severity != 'info' ORDER BY id"):
-            found.setdefault(d["analysis_id"], []).append({"title": d["title"], "severity": d["severity"]})
+        for d in self._query("SELECT analysis_id, rule_id, title, severity FROM detections WHERE severity != 'info' ORDER BY id"):
+            found.setdefault(d["analysis_id"], []).append(
+                {"rule": d["rule_id"], "title": d["title"], "severity": d["severity"]})
         for row in rows:
             row["findings"] = found.get(row["id"], [])
             row["elapsed_s"] = json.loads(row.pop("end_detail") or "{}").get("elapsed_s")

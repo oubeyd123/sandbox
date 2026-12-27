@@ -422,3 +422,13 @@ a.mitre:hover { text-decoration: underline; }
 .queue { margin: 0; padding-left: 22px; }
 .queue li { padding: 4px 0; }
 .queue li .link { margin-left: 12px; }
+
+/* Threat level: soft to critical */
+.threat { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.threat-bar { display: inline-flex; gap: 2px; }
+.threat-bar i { width: 9px; height: 10px; border-radius: 2px; background: var(--line); }
+.threat.level-1 { color: #7a6a00; } .threat.level-2 { color: var(--warning); }
+.threat.level-3 { color: #b8480f; } .threat.level-4 { color: var(--critical); }
+.threat-bar i.on { background: currentColor; }
+.threat.big { font-size: 16px; } .threat.big .threat-bar i { width: 18px; height: 12px; }
+.hero-threat { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin: 10px 0 4px; }

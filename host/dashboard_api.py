@@ -14,6 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 import config
 import report
 import report_html
+import threat
 import rules
 import vm as vm_module
 import vms
@@ -102,7 +103,11 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
 
     @app.get("/api/scans")
     def scans():
-        return db.list_scans()
+        rows = db.list_scans()
+        for row in rows:
+            done = row["status"] not in UNFINISHED
+            row["threat"] = threat.rate(row["verdict"], [f["rule"] for f in row["findings"]]) if done else None
+        return rows
 
     @app.get("/api/scanner")
     def scanner_state():

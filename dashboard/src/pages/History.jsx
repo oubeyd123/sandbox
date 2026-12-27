@@ -9,10 +9,14 @@ export default function History() {
   const { data: scans, error } = useApi("/api/scans", 5000);
   const [filter, setFilter] = useState("");
   const [search, setSearch] = useState("");
+  const [ranked, setRanked] = useState(false);
   const needle = search.trim().toLowerCase();
   const all = scans || [];
   const shown = all.filter((s) => (!filter || groupOf(s) === filter)
     && (!needle || `${s.id} ${s.file_name} ${s.sha256}`.toLowerCase().includes(needle)));
+  // Runs that could not be ranked come before the harmless ones: they may still hide something.
+  const rank = (s) => (s.threat ? s.threat.level ?? 0.5 : -1);
+  if (ranked) shown.sort((a, b) => rank(b) - rank(a) || b.id - a.id);
 
   return (
     <main className="page">
@@ -25,6 +29,7 @@ export default function History() {
             </button>
           ))}
         </div>
+        <button className="button" aria-pressed={ranked} onClick={() => setRanked(!ranked)}>{ranked ? "Newest first" : "Most dangerous first"}</button>
         <span className="spacer" />
         <input className="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="File name or SHA-256" aria-label="Search scans" />
       </div>

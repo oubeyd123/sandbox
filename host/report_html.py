@@ -9,6 +9,7 @@ import re
 import unicodedata
 
 import report
+import threat
 
 LONGEST = 600  # characters of one value; report.json has the rest
 ROWS = 2000  # per table; report.json has them all
@@ -111,6 +112,7 @@ def page(r):
     out.append(f'<h1>Analysis {text(a["id"])}: {text(a["file_name"], 300)}</h1>'
                f'<p class="soft">Fennec report. Event numbers (#) are ids in the sandbox database.</p>')
     out.append(f'<section class="verdict {colour}"><strong>{text(report.VERDICT_TEXT.get(r["verdict"], r["verdict"]))}</strong>'
+               f'<p class="level">Threat level: <b>{text(threat.sentence(r["threat"]))}</b></p>'
                f'<p>{text(r["story"]["headline"], 4000)} {text(r["story"]["advice"], 4000)}</p>'
                f"<h2>Reasons</h2>{bullets(r['reasons'])}</section>")
 

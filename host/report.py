@@ -18,6 +18,7 @@ from pathlib import Path
 
 import config
 import report_html
+import threat
 import rules
 import story
 from db import Database
@@ -470,6 +471,7 @@ def build(db, analysis_id):
                      "as_admin": bool(analysis.get("as_admin")), "fake_net": bool(analysis.get("fake_net", 1)),
                      "vm": analysis.get("vm"), "no_network": without_network(analysis)},
         "verdict": verdict,
+        "threat": threat.rate(verdict, engine.matches),
         "reasons": reasons(verdict, findings, counted, outside, {**analysis, "fake_started": any(
             s["step"] == "fake_internet_started" for s in steps)}, end_detail, engine),
         "collection_gaps": gaps,
@@ -615,6 +617,7 @@ def markdown(r):
     add(f"# Fennec report — analysis {a['id']}: {md(a['file_name'])}\n")
     add(f"**Verdict: {VERDICT_TEXT.get(r['verdict'], r['verdict'])}**"
         + (f" — observation incomplete ({SHORT_REASON[a['end_reason']]})" if a["end_reason"] in SHORT_REASON else "") + "\n")
+    add(f"**Threat level: {md(threat.sentence(r['threat']))}**\n")
     told = r["story"]
     add(f"{md(told['headline'])} {md(told['advice'])}\n")
     if told["steps"]:

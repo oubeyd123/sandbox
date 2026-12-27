@@ -102,6 +102,21 @@ Documents:
 - Shells, network attempts and a few file changes are listed as information only, to avoid false alerts on harmless samples.
 - If the time limit ends the run while the program is still running, the report says so, with the PIDs.
 
+## Threat level
+
+Besides the verdict, every finished scan is ranked by how bad the behaviour was. The rules are in [threat.py](host/threat.py). The level is in the reports, on the result page and in the History, which can be sorted by it.
+
+| Level | When | Real example |
+|---|---|---|
+| **4 Critical threat** | Malicious, with files destroyed or made unusable, backups removed, passwords or files stolen, or spreading; or two different high-severity findings | `01_ransomware_like`, `19_stealer`, `20_backdoor` |
+| **3 High threat** | Any other malicious program | `03_persistence` |
+| **2 Moderate threat** | Suspicious, with several findings or many files altered | `06_mass_edit` |
+| **1 Soft threat** | Suspicious, with one finding that harmless programs can cause too | `04_dropper` |
+| No threat | No threat detected | `07_harmless_report` |
+| Not ranked | Inconclusive. This does not mean harmless | `09_runs_too_long` |
+
+The level never changes the verdict. It ranks what was seen in that run, so a program that hid its behaviour or needed a network can be worse than its level.
+
 ## Test samples
 
 How to build them, and the expected and the real verdict of each, is in [samples/README.md](samples/README.md). All but `00_nothing`, which does nothing, refuse to run anywhere but the lab VM. `17`–`20` chain several behaviours, to exercise many findings at once:

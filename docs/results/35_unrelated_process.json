@@ -18,6 +18,12 @@
   "no_network": true
  },
  "verdict": "clean",
+ "threat": {
+  "level": 0,
+  "label": "No threat",
+  "why": "no harmful behaviour was seen in this run",
+  "rules": []
+ },
  "reasons": [
   "The sample's tree has 2 process(es): 24_harmless_wait.exe (PID 4048), conhost.exe (PID 4056).",
   "No high or medium rule matched any process of the sample's tree.",

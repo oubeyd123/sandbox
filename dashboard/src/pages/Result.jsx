@@ -4,6 +4,7 @@ import FileAction from "../components/FileAction.jsx";
 import Icon from "../components/Icon.jsx";
 import ProcessGraph from "../components/ProcessGraph.jsx";
 import { Areas, Steps } from "../components/Story.jsx";
+import ThreatLevel from "../components/ThreatLevel.jsx";
 import VerdictBadge from "../components/VerdictBadge.jsx";
 import { VERDICTS, baseName, clock, folderOf } from "../events.js";
 
@@ -254,6 +255,7 @@ export default function Result({ id }) {
           <div className="hero-main">
             <p className="hero-file">{a.file_name}</p>
             <VerdictBadge scan={{ ...a, verdict: report.verdict }} big />
+            {report.threat && <p className="hero-threat"><ThreatLevel threat={report.threat} big /> <span className="muted">{report.threat.why[0].toUpperCase() + report.threat.why.slice(1)}.</span></p>}
             <p className="hero-line">{story.headline}</p>
             <p className="hero-advice">{story.advice}</p>
           </div>

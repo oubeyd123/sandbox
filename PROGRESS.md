@@ -57,6 +57,10 @@ None of them touched the test folder. The baseline explains background activity;
 2. **Defender stayed on** although Windows Security showed it as off, because of Tamper Protection. The preparation now includes turning that off by hand.
 3. Microsoft's Sysmon archive now holds `sysmon64.exe` in lower case, which stopped the check script.
 
+## Threat level
+
+Added after the runs above (version 1.6.0) and computed from their stored findings, so no scan had to be repeated. The example reports in [docs/results](docs/results/) were rebuilt to show it; their verdicts are unchanged.
+
 ## Known limits
 
 - The Windows image is unofficial (Ankh Tech build of Windows 10 Pro 22H2, 19045.6456).
