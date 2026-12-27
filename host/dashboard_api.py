@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import config
+import manual
 import report
 import report_html
 import threat
@@ -189,6 +190,24 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
             raise HTTPException(409, f"Scans are blocked. {reason}") from None
         finally:
             path.unlink(missing_ok=True)
+
+    @app.post("/api/scans/manual", status_code=201, dependencies=[Depends(own_page)])
+    async def start_manual():
+        """A scan of our own menu: the user starts harmless samples from it in the VM's window."""
+        if not scanner:
+            raise HTTPException(409, "Scans can only be started here when main.py runs the sandbox.")
+        if scanner.orchestrator.headless:
+            raise HTTPException(409, "Fennec was started with --headless, so the VM has no window.")
+        if manual.missing():
+            raise HTTPException(409, manual.missing())
+        chosen = hypervisor("kvm")
+        try:
+            return {"id": await scanner.start(manual.BUILT / manual.MENU, manual.MENU, vms.max_timeout(vms.ALL["kvm"]),
+                                              config.TEST_FOLDER, False, False, chosen)}
+        except Busy:
+            raise HTTPException(409, "Another scan is running. Wait for it to end.") from None
+        except Blocked as reason:
+            raise HTTPException(409, f"Scans are blocked. {reason}") from None
 
     @app.post("/api/analyses/{analysis_id}/stop", status_code=204, dependencies=[Depends(own_page)])
     async def stop(analysis_id: int):

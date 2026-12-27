@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import manual
 from vm import VMError
 
 LABEL = "SBXJOB"
@@ -34,6 +35,11 @@ def build(analysis, target):
         with open(folder / SAMPLE, "rb") as file:
             if hashlib.file_digest(file, "sha256").hexdigest() != analysis["sha256"]:
                 raise VMError("The kept copy of the sample has changed since it was received")
+        more = manual.extras(analysis["sha256"])
+        if more:
+            (folder / "samples").mkdir()
+            for file in more:
+                shutil.copyfile(file, folder / "samples" / file.name)
         (folder / "job.json").write_text(json.dumps(job(analysis)), encoding="utf-8")
         made = subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-J", "-r", "-V", LABEL,
                                "-o", str(target), str(folder)], capture_output=True, encoding="utf-8",

@@ -102,6 +102,17 @@ Documents:
 - Shells, network attempts and a few file changes are listed as information only, to avoid false alerts on harmless samples.
 - If the time limit ends the run while the program is still running, the report says so, with the PIDs.
 
+## Manual session
+
+Start samples yourself in the VM and watch the scan live (KVM only):
+
+1. Compile the samples once: `bash samples/build.sh`. Start Fennec with `main.py`, without `--headless`.
+2. On the **New scan** page, click **Open the VM**. The VM's window opens with a menu of nine harmless samples after about half a minute, and the page changes to the Live view.
+3. Click a sample or press its number. The processes, files and detections appear on the page as they happen.
+4. Close the menu to end the scan and get the report. The limit is 5 minutes.
+
+Start samples only from the menu: programs opened elsewhere in the VM are not part of the sample's tree and are reported as unrelated. The report judges the whole session, so its verdict is that of the worst sample you started. The menu and the samples are on the read-only job disc, and nothing is sent into the running VM except your own mouse and keyboard.
+
 ## Threat level
 
 Besides the verdict, every finished scan is ranked by how bad the behaviour was. The rules are in [threat.py](host/threat.py). The level is in the reports, on the result page and in the History, which can be sorted by it.

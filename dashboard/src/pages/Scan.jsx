@@ -59,6 +59,20 @@ export default function Scan({ scanner }) {
     setAsking(false);
   };
 
+  const startManual = async () => {
+    setError(null);
+    setAsking(true);
+    try {
+      const reply = await fetch("/api/scans/manual", { method: "POST" });
+      const body = await reply.json();
+      if (!reply.ok) throw new Error(body.detail);
+      location.hash = `/live/${body.id}`;
+    } catch (problem) {
+      setError(problem.message);
+    }
+    setAsking(false);
+  };
+
   const waits = Boolean(scanner?.busy || scanner?.queue?.length);
   const blocked = !scanner?.enabled || Boolean(scanner.blocked) || vm?.ready === false;
   const longest = vms?.choices.find((c) => c.id === machine)?.max_timeout ?? 3600;
@@ -163,6 +177,18 @@ export default function Scan({ scanner }) {
           </button>
         </div>
       </div>
+
+      {machine === "kvm" && (
+        <div className="card scan-form">
+          <div className="setting">
+            <span className="setting-text">
+              <strong>Manual session</strong>
+              <span className="muted small">Opens the virtual machine with a menu of harmless samples. You start them; this page shows what they do, live.</span>
+            </span>
+            <button className="button" disabled={blocked || waits || asking || sent != null} onClick={startManual}>Open the VM</button>
+          </div>
+        </div>
+      )}
 
       {scanner?.queue?.length > 0 && (
         <section>

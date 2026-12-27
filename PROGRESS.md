@@ -61,6 +61,10 @@ None of them touched the test folder. The baseline explains background activity;
 
 Added after the runs above (version 1.6.0) and computed from their stored findings, so no scan had to be repeated. The example reports in [docs/results](docs/results/) were rebuilt to show it; their verdicts are unchanged.
 
+## Manual session
+
+Tried on the real VM on 27 December 2026: `07`, `06` and `05` were started from the menu. The Live view changed from "No threats so far" to Malicious during the run, each finding named the process that caused it, and all of them were descendants of the menu. Closing the menu ended the scan after 99 s.
+
 ## Known limits
 
 - The Windows image is unofficial (Ankh Tech build of Windows 10 Pro 22H2, 19045.6456).
