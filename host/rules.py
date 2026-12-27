@@ -29,6 +29,10 @@ from datetime import datetime
 
 import families
 
+# Raise this when a rule, a threshold or the attribution changes: every run stores it (db.py), so a
+# report rebuilt later can say which rules judged the run.
+RULES_VERSION = "2026.12.27"
+
 HIGH, MEDIUM, INFO = "high", "medium", "info"
 MAX_EVIDENCE = 50  # event ids kept per rule; the first ones are the interesting ones
 MATCH_SECONDS = 5  # a folder change and the audit event that names its process: max time apart
@@ -49,7 +53,8 @@ class Rule:
 
 RULES = {r.id: r for r in [
     Rule("mass_rename", "Mass renaming in the test folder", HIGH, "T1486",
-         "Renamed many files of the test folder, as ransomware does when it encrypts them."),
+         "Renamed many files of the test folder and changed their extensions, as ransomware does when it "
+         "encrypts them."),
     Rule("mass_delete", "Mass deletion in the test folder", HIGH, "T1485",
          "Deleted many files of the test folder, or renamed some and deleted others."),
     Rule("run_key", "Run key persistence", MEDIUM, "T1547.001",
@@ -72,6 +77,8 @@ RULES = {r.id: r for r in [
          "Sent a file of the test folder to a server (caught by the fake internet)."),
     Rule("mass_modify", "Mass modification in the test folder", MEDIUM, "T1565.001",
          "Rewrote many files of the test folder."),
+    Rule("mass_rename_same_ext", "Mass renaming, extensions kept", MEDIUM, None,
+         "Renamed many files of the test folder but kept their extensions, as a photo or document organizer does."),
     Rule("several_changed", "Several original files renamed or deleted", MEDIUM, "T1485",
          "Renamed or deleted several files that were in the test folder before it started."),
     Rule("ransom_note", "Possible ransom note", MEDIUM, None,
@@ -177,6 +184,11 @@ def base_name(path):
     return re.split(r"[\\/]", path or "")[-1].lower()
 
 
+def extension(path):
+    name = base_name(path)
+    return name.rsplit(".", 1)[1] if "." in name else ""
+
+
 def when(event):
     try:
         return datetime.fromisoformat((event.get("ts") or "").replace("Z", "+00:00"))
@@ -204,7 +216,7 @@ def combination(rule_ids):
         return "it made itself start again in more than one way"
     if found & PERSISTENCE and found & {"exe_dropped", "download"}:
         return "it brought in a program and also made something start again by itself"
-    if "ransom_note" in found and found & {"mass_modify", "several_changed"}:
+    if "ransom_note" in found and found & {"mass_modify", "several_changed", "mass_rename_same_ext"}:
         return "it changed many files and left a note, as ransomware does"
     medium = {r for r in found if r in RULES and RULES[r].severity == MEDIUM}
     if len(medium) >= 3:
@@ -272,7 +284,7 @@ class Engine:
             parent = None
         proc = {"key": key, "pid": event["pid"], "ppid": event["ppid"], "name": base_name(event["image"]),
                 "image": event["image"], "parent": parent, "children": [], "new": not data.get("snapshot"),
-                "scope": False, "via": None, "start_id": event["id"], "started": event["ts"],
+                "scope": False, "via": None, "link": None, "guid": data.get("guid"), "start_id": event["id"], "started": event["ts"],
                 "end_id": None, "ended": None, "command_line": data.get("command_line"),
                 "hashes": (data.get("hashes") or "").lower()}
         self.procs[key] = proc
@@ -287,27 +299,28 @@ class Engine:
             elif self._is_root(proc):
                 self._join(key, "sample")
             elif self.root and self.sample_mode:
-                how = self._indirect_launch(proc, parent_proc)
+                how, evidence = self._indirect_launch(proc, parent_proc)
                 if how:
-                    self._join(key, how)
+                    self._join(key, how, evidence)
         return proc, parent_proc
 
     def _indirect_launch(self, proc, parent):
-        """How the tree started this process without being its parent, or None."""
+        """How the tree started this process without being its parent, and the event that shows it."""
         command = proc["command_line"] or proc["image"] or ""
         key, lower = command_key(command), command.lower()
         for wanted, event_id in self.launches:
             if key == wanted or (" " in wanted and key.startswith(wanted + " ")) or (len(wanted) >= 16 and wanted in key):
-                return f"started for the tree by a command (#{event_id})"
+                return f"started for the tree by a command (#{event_id})", event_id
         for path, event_id in self.written.items():
             if (proc["image"] or "").lower() == path or path in lower:
-                return f"started from a file the tree wrote (#{event_id})"
+                return f"started from a file the tree wrote (#{event_id})", event_id
         for digest, event_id in self.downloads.items():
             if digest in proc["hashes"]:
-                return f"started from a program the tree downloaded (#{event_id})"
+                return f"started from a program the tree downloaded (#{event_id})", event_id
         if parent and parent["name"] == "wmiprvse.exe" and any(not p["ended"] for p in self.tree()):
-            return "started through WMI while the tree was running"
-        return None
+            # The evidence is its own start record: it names WMI's service as the parent.
+            return "started through WMI while the tree was running", proc["start_id"]
+        return None, None
 
     def _note_launch(self, text, event_id):
         text = (text or "").strip()
@@ -330,14 +343,18 @@ class Engine:
             parent, seen = self.procs.get(parent["parent"]), seen + 1
         return False
 
-    def _join(self, key, via):
-        """Put a process and its known descendants into the sample's tree."""
+    def _join(self, key, via, evidence=None):
+        """Put a process and its known descendants into the sample's tree.
+
+        evidence: id of the event that links it to the tree, when it is not a descendant.
+        """
         stack, first = [key], True
         while stack:
             proc = self.procs[stack.pop()]
             if proc["scope"]:
                 continue
             proc["scope"], proc["via"] = True, via if first else "child"
+            proc["link"] = evidence if first else None
             first = False
             stack += proc["children"]
 
@@ -496,7 +513,7 @@ class Engine:
         if kind == "remote_thread" and data.get("target_pid") != event.get("pid"):
             target = self.procs.get(self.by_pid.get(data.get("target_pid")))
             if target and not target["scope"]:
-                self._join(target["key"], f"injected by {proc['name']} (PID {proc['pid']})")
+                self._join(target["key"], f"injected by {proc['name']} (PID {proc['pid']})", event["id"])
             yield "injection"
         if kind == "dns_query" and data.get("query"):
             if families.MINING_SERVER.search(data["query"]):
@@ -595,7 +612,8 @@ class Engine:
                 "old_path": data.get("old_path"), "evidence_id": best["id"] if best else None,
                 "pid": best["pid"] if best else None, "image": best["image"] if best else None,
                 "process": proc["key"] if proc else None,
-                "attribution": ("unknown" if not best else
+                # A process whose start was never recorded has no known parents: not "outside", unknown.
+                "attribution": ("unknown" if not proc else
                                 "sample" if self.in_tree.get(best["id"]) else "outside"),
             })
         return result
@@ -660,7 +678,7 @@ class Engine:
             spots.append("some changes in the test folder were lost, because there were too many at once")
         nobody = self._originals("unknown", changes)
         if is_mass(len(set().union(*nobody.values())), len(self.baseline)):
-            spots.append("many files of the test folder were changed by a process that could not be named")
+            spots.append("many files of the test folder were changed by a process that could not be identified")
         if self.unanswered and analysis.get("fake_net", 1):
             spots.append("the program looked up a domain and no server answered "
                          f"(#{', #'.join(str(i) for i in self.unanswered[:5])}), so what it does online was not seen. "
@@ -685,14 +703,22 @@ class Engine:
                     ids += [c["event_id"]] + ([c["evidence_id"]] if c["evidence_id"] else [])
             return sorted(set(ids))[:MAX_EVIDENCE]
 
-        for action, rule in (("renamed", "mass_rename"), ("removed", "mass_delete"), ("modified", "mass_modify")):
-            groups = by_action.get(action, {})
+        # Ransomware gives files a new extension; a photo or document organizer keeps it. Only the last
+        # name counts, so a rename through a temporary name and back is judged by its result.
+        renamed = by_action["renamed"]
+        new_kind = {original: group for original, group in renamed.items()
+                    if extension(group[-1]["path"]) != extension(original)}
+        for groups, rule in ((new_kind, "mass_rename"), (by_action["removed"], "mass_delete"),
+                             (by_action["modified"], "mass_modify")):
             if is_mass(len(groups), files):
                 found[rule] = evidence(groups)
-        touched = {**by_action["renamed"], **by_action["removed"]}
+        if "mass_rename" not in found and is_mass(len(renamed), files):
+            found["mass_rename_same_ext"] = evidence(renamed)
+        harmed = {**new_kind, **by_action["removed"]}
         if not {"mass_rename", "mass_delete"} & set(found):
-            if is_mass(len(touched), files):  # neither kind alone, but both together
-                found["mass_delete"] = evidence(touched)
+            touched = harmed if "mass_rename_same_ext" in found else {**renamed, **harmed}
+            if is_mass(len(harmed), files):  # neither kind alone, but both together
+                found["mass_delete"] = evidence(harmed)
             elif len(touched) >= SEVERAL_COUNT:
                 found["several_changed"] = evidence(touched)
         notes = {k: v for k, v in added.items()
@@ -702,7 +728,8 @@ class Engine:
         if mine and not found:
             found["folder_changes"] = sorted({c["event_id"] for c in mine})[:MAX_EVIDENCE]
         changed = set()
-        for rule in ("mass_rename", "mass_delete", "mass_modify", "several_changed", "ransom_note", "folder_changes"):
+        for rule in ("mass_rename", "mass_delete", "mass_modify", "mass_rename_same_ext", "several_changed",
+                     "ransom_note", "folder_changes"):
             if found.get(rule) != self.matches.get(rule):
                 changed.add(rule)
                 if rule in found:
@@ -710,6 +737,63 @@ class Engine:
                 else:
                     self.matches.pop(rule, None)
         return changed
+
+    # ---- relationships -----------------------------------------------------------------------
+
+    def relation(self, proc, event_id=None, gap=False):
+        """A process' relationship to the sample: (name, why, id of the linking event or None).
+
+        Sample, Descendant (parent links lead to the sample), Linked (it joined the tree by the evidence
+        of one event, or descends from a process that did), Unrelated or Unknown. event_id: judge the
+        process at that event, because an injected process only belongs to the tree from the injection
+        on. gap: some events are missing, so the lack of a link proves nothing.
+        """
+        if not proc:
+            return "Unknown", "no recorded event names the process", None
+        if proc["key"] == self.root:
+            return "Sample", "the agent started it", None
+        head, seen = proc, set()
+        while head and head["scope"] and head["via"] == "child" and head["key"] not in seen:
+            seen.add(head["key"])
+            head = self.procs.get(head["parent"])
+        if head and head["key"] == self.root:
+            return "Descendant", "its chain of parents leads to the sample", None
+        link = None
+        if head and head["scope"]:
+            link = head["link"]
+            if not (event_id is not None and link is not None and event_id < link):
+                who = "" if head is proc else f"it descends from {head['name']} (PID {head['pid']}), which was "
+                return "Linked", who + head["via"], link
+        later = f"; it joined the sample's tree later, by #{link}" if link is not None else ""
+        if gap:
+            return "Unknown", "no link to the sample was recorded, but some events are missing" + later, None
+        if proc["new"] and proc["parent"] not in self.procs:
+            return "Unknown", "its parent process was never recorded" + later, None
+        return "Unrelated", "no parent link, launch or injection connects it to the sample's tree" + later, None
+
+    def chain(self, proc, gap=False):
+        """From a process up to the sample, or as far up as is known: one entry per process.
+
+        "how" says how the process above it (the next entry) started or reached it.
+        """
+        steps, seen = [], set()
+        while proc and proc["key"] not in seen and len(steps) < 32:
+            seen.add(proc["key"])
+            step = {"name": proc["name"], "pid": proc["pid"], "guid": proc["guid"],
+                    "start_event": proc["start_id"], "relationship": self.relation(proc, gap=gap)[0], "how": None}
+            steps.append(step)
+            if proc["key"] == self.root:
+                break
+            parent = self.procs.get(proc["parent"])
+            if proc["scope"] and proc["via"] != "child":
+                step["how"] = proc["via"]
+                parent = self.procs.get(self.owner.get(proc["link"]))
+                if parent is proc:  # WMI: which process asked for it is not recorded
+                    parent = None
+            elif parent:
+                step["how"] = "child"
+            proc = parent
+        return steps
 
     # ---- end of the run ----------------------------------------------------------------------
 

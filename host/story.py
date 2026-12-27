@@ -12,6 +12,7 @@ AREAS = [("files", "Files"), ("startup", "Starts by itself"), ("safety", "Window
 # rule id: (area, what it did, as in "It ...", why that matters)
 PLAIN = {
     "mass_rename": ("files", "renamed many files", "Ransomware does this when it locks files."),
+    "mass_rename_same_ext": ("files", "renamed many files but kept their type", "Photo and document organizers do this too."),
     "mass_delete": ("files", "deleted many files", "Harmless programs do not remove files they did not make."),
     "mass_modify": ("files", "rewrote many files", "Ransomware does this when it scrambles the contents."),
     "several_changed": ("files", "renamed or deleted several files", "These files were there before it started, so they were not its own."),
@@ -63,7 +64,7 @@ ADVICE = {
     "inconclusive": "Treat this file as unknown. Fix the points below, then scan it again.",
 }
 EXAMPLES = 50  # per step; the tabs and downloads have the rest
-FILE_RULES = {"mass_rename": {"renamed"}, "mass_delete": {"removed", "renamed"}, "mass_modify": {"modified"},
+FILE_RULES = {"mass_rename": {"renamed"}, "mass_rename_same_ext": {"renamed"}, "mass_delete": {"removed", "renamed"}, "mass_modify": {"modified"},
               "several_changed": {"removed", "renamed"}}
 
 

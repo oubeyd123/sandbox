@@ -154,6 +154,25 @@ MUST_BE_MALICIOUS = {"renames every file", "encrypts to a copy, deletes the orig
                      "Run key and a scheduled task", "drops a program and starts it at login"}
 
 
+def numbered(p, path):
+    """What a photo organizer does: a new name, the same extension."""
+    folder, name = path.rsplit("\\", 1)
+    p.change("renamed", f"{folder}\\2026-12-27 {name}", path)
+
+
+def two_steps(p, path):
+    """A batch renamer that goes through a temporary name, so that names can be swapped."""
+    p.change("renamed", path + ".tmp", path).change("renamed", path.replace("doc", "holiday "), path + ".tmp")
+
+
+# Harmless, but worth a look: suspicious at most, never malicious.
+NOT_MALICIOUS = {
+    "renames 10 files, extensions kept": lambda p: p.each(10, numbered),
+    "renames every file, extensions kept": lambda p: p.each(20, numbered),
+    "renames 10 files through a temporary name": lambda p: p.each(10, two_steps),
+}
+
+
 def verdict(case, **analysis):
     image, steps = case if isinstance(case, tuple) else (SAMPLE, case)
     program = Program(image)
@@ -170,6 +189,22 @@ class QualityTest(unittest.TestCase):
             with self.subTest(name):
                 result, engine = verdict(case)
                 self.assertEqual(result, "clean", dict(engine.matches))
+
+    def test_renames_that_keep_the_extension_are_not_malicious(self):
+        for name, case in NOT_MALICIOUS.items():
+            with self.subTest(name):
+                result, engine = verdict(case)
+                self.assertEqual((result, set(engine.matches)), ("suspicious", {"mass_rename_same_ext"}))
+
+    def test_extension_changes_must_reach_the_threshold_themselves(self):
+        locked = lambda q, f: q.change("renamed", f + ".locked", f)
+        self.assertEqual(verdict(lambda p: p.each(9, locked).each(9, numbered, 9))[0], "suspicious")
+        result, engine = verdict(lambda p: p.each(10, locked).each(5, numbered, 10))
+        self.assertEqual((result, set(engine.matches)), ("malicious", {"mass_rename"}))
+
+    def test_renames_with_a_ransom_note_are_malicious(self):
+        result, engine = verdict(lambda p: p.each(10, numbered).change("added", FOLDER + r"\HOW_TO_DECRYPT.txt"))
+        self.assertEqual((result, set(engine.matches)), ("malicious", {"mass_rename_same_ext", "ransom_note"}))
 
     def test_threats_are_never_called_clean(self):
         for name, case in THREATS.items():
