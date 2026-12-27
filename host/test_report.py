@@ -31,7 +31,8 @@ def store(steps, end_reason="finished", detail=None, vm="kvm", fake_net=False, p
     db = Database(path)
     analysis_id = db.create_analysis(name, "ab" * 32, 10, 120, FOLDER, "x.bin", vm=vm, fake_net=fake_net)["id"]
     db.log_step(analysis_id, "snapshot_restored_before", snapshot="win10-lite-v1", vm="sbx",
-                current_snapshot="win10-lite-v1", current_snapshot_uuid=BASE_HASH, hypervisor="KVM (QEMU 10.2.1)")
+                current_snapshot="win10-lite-v1", current_snapshot_uuid=BASE_HASH, hypervisor="KVM (QEMU 10.2.1)",
+                base_windows_build="19045.6456", base_tools={"sysmon": "15.15", "python": "3.12.10"})
     db.claim_waiting()
     db.log_step(analysis_id, "agent_connected", computer="PC", windows="10.0.19045", agent="1.2")
     db.add_events(analysis_id, [{k: v for k, v in e.items() if k != "id"} for e in program.events])
@@ -175,7 +176,10 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(before, {
             "tool": db_module.TOOL_VERSION, "rules": rules.RULES_VERSION, "agent": "1.2", "windows": "10.0.19045",
             "computer": "PC", "vm": "sbx", "hypervisor": "KVM (QEMU 10.2.1)", "base_image": "win10-lite-v1",
-            "base_sha256": BASE_HASH, "snapshot_id": None})
+            "base_sha256": BASE_HASH, "snapshot_id": None, "base_windows_build": "19045.6456", "base_variant": None,
+            "base_defender": None, "base_sealed_at": None, "base_tools": {"sysmon": "15.15", "python": "3.12.10"}})
+        self.assertIn("| Tools in the base image | `python 3.12.10, sysmon 15.15` |",
+                      report.markdown(report.build(db, analysis_id)))
         with mock.patch.object(db_module, "TOOL_VERSION", "99"), mock.patch.object(rules, "RULES_VERSION", "99"):
             db.finish(analysis_id, "ended", "finished", {"elapsed_s": 6.0})
             self.assertEqual(report.build(db, analysis_id)["versions"], before)

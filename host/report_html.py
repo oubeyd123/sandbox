@@ -34,7 +34,7 @@ li{margin:4px 0;overflow-wrap:anywhere}
 table{border-collapse:collapse;width:100%;font-size:13.5px}
 th,td{text-align:left;vertical-align:top;padding:5px 8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 th{color:var(--soft);font-weight:600;white-space:nowrap}
-td.nowrap{white-space:nowrap;overflow-wrap:normal}
+.nowrap{white-space:nowrap;overflow-wrap:normal}
 code{font:13px/1.45 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
 .tree div{padding:5px 0 5px calc(var(--depth)*24px);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .tag{display:inline-block;border:1px solid currentColor;border-radius:10px;padding:0 8px;font-size:12px;white-space:nowrap}
@@ -52,6 +52,11 @@ def text(value, limit=LONGEST):
     shown = "".join(f"[U+{ord(c):04X}]" if unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") and c not in "\n\t" else c
                     for c in value[:limit])
     return html.escape(shown, quote=True) + (f" … ({extra} more characters)" if extra > 0 else "")
+
+
+def fixed(value):
+    """A short value that stays on one line."""
+    return f'<span class="nowrap">{text(value, 40)}</span>'
 
 
 def linked(value, known):
@@ -77,7 +82,7 @@ def table(head, rows):
 
 
 def row(*cells, anchor=None):
-    """A table row of ready HTML. Every cell must come from text(), linked() or tag()."""
+    """A table row of ready HTML. Every cell must come from text(), fixed(), linked() or tag()."""
     start = f'<tr id="e{int(anchor)}">' if anchor is not None else "<tr>"
     return start + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>"
 
@@ -143,17 +148,17 @@ def page(r):
     if r["outside_activity"]:
         section("Activity that is not the sample's", table(
             ("Process", "Relationship", "Why", "Action", "Files", "Chain of parents", "Events"),
-            [row(who(o["actor"], known), tag(o["actor"], known), linked(o["actor"]["why"], known), text(o["action"]),
+            [row(who(o["actor"], known), tag(o["actor"], known), linked(o["actor"]["why"], known), fixed(o["action"]),
                  text(o["count"]), linked(report.chain_text(o["chain"]), known) or "–",
                  linked(", ".join(f"#{i}" for i in o["event_ids"]), known)) for o in r["outside_activity"]]))
 
     section("Timeline", table(("Event", "Time (UTC)", "Process", "Relationship", "What"),
-                              [row(text(e["ref"]), text(e["ts"]), who(e["actor"], known), tag(e["actor"], known),
+                              [row(text(e["ref"]), fixed(e["ts"]), who(e["actor"], known), tag(e["actor"], known),
                                    text(e["what"]), anchor=e["id"]) for e in r["timeline"]]))
 
     folder = r["test_folder"]
     count = folder["counts_by_attribution"]
-    changes = [row(f"#{int(c['event_id'])}", text(c["ts"]), text(c["action"]),
+    changes = [row(f"#{int(c['event_id'])}", fixed(c["ts"]), fixed(c["action"]),
                    (f"{text(c['old_path'])} → " if c["action"] == "renamed" else "") + text(c["path"]),
                    who(c["actor"], known), tag(c["actor"], known),
                    linked(f"#{c['evidence_id']}", known) if c["evidence_id"] else "–",
@@ -181,7 +186,7 @@ def page(r):
     proof = r["reset_proof"]
     same = {True: "identical", False: "DIFFERENT", None: "not comparable"}[proof["same_folder_as_previous"]]
     section("Proof of the VM reset", table(("Time (UTC)", "Step", "Details"), [
-        row(text(s["ts"]), text(s["step"]), text(", ".join(f"{k}={v}" for k, v in s["detail"].items() if v is not None)))
+        row(fixed(s["ts"]), text(s["step"]), text(", ".join(f"{k}={v}" for k, v in s["detail"].items() if v is not None)))
         for s in proof["steps"]]),
         f"<p>Listing hash of the test folder before the run: <code>{text(folder['baseline_sha256'])}</code></p>",
         f"<p>Compared with analysis {text(proof['previous_analysis'])}: <b>{same}</b> "

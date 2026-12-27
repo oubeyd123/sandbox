@@ -89,19 +89,31 @@ def versions(analysis, steps):
             "windows": agent.get("windows"), "computer": agent.get("computer"),
             "vm": base.get("vm"), "hypervisor": base.get("hypervisor"),
             "base_image": base.get("current_snapshot"), "base_sha256": uid if is_hash else None,
-            "snapshot_id": None if is_hash else uid}
+            "snapshot_id": None if is_hash else uid,
+            # What was written down when the base disk was sealed.
+            **{key: base.get(key) for key in ("base_windows_build", "base_variant", "base_defender",
+                                              "base_sealed_at", "base_tools")}}
 
 
 VERSION_LABELS = [("tool", "Fennec"), ("rules", "Detection rules"), ("agent", "Agent in the VM"),
                   ("windows", "Windows build"), ("computer", "Computer name in the VM"), ("vm", "VM"),
                   ("hypervisor", "Hypervisor"), ("base_image", "Base image"), ("base_sha256", "Base image SHA-256"),
-                  ("snapshot_id", "Snapshot ID")]
+                  ("snapshot_id", "Snapshot ID"), ("base_windows_build", "Windows build of the base image"),
+                  ("base_variant", "Variant of the Windows image"), ("base_defender", "Microsoft Defender"),
+                  ("base_sealed_at", "Base image sealed (UTC)"), ("base_tools", "Tools in the base image")]
+OPTIONAL_VERSIONS = {"snapshot_id", "base_windows_build", "base_variant", "base_defender", "base_sealed_at", "base_tools"}
 
 
 def version_rows(r):
     """(label, value) for every version; what was not recorded says so."""
-    return [(label, r["versions"].get(key) or "not recorded") for key, label in VERSION_LABELS
-            if r["versions"].get(key) or key != "snapshot_id"]
+    rows = []
+    for key, label in VERSION_LABELS:
+        value = r["versions"].get(key)
+        if isinstance(value, dict):
+            value = ", ".join(f"{k} {v}" for k, v in sorted(value.items()))
+        if value or key not in OPTIONAL_VERSIONS:
+            rows.append((label, value or "not recorded"))
+    return rows
 
 
 class Actors:
