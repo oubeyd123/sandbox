@@ -132,7 +132,7 @@ export default function Scan({ scanner }) {
             ))}
           </div>
         </div>
-        <label className="setting">
+        {machine !== "kvm" && <label className="setting">{/* the KVM VM has no network at all */}
           <span className="setting-text">
             <strong>Fake internet</strong>
             <span className="muted small">
@@ -143,7 +143,7 @@ export default function Scan({ scanner }) {
           </span>
           <input className="toggle" type="checkbox" role="switch" checked={fakeInternet} disabled={sent != null}
             onChange={(e) => setFakeInternet(e.target.checked)} />
-        </label>
+        </label>}
         <label className="setting">
           <span className="setting-text">
             <strong>Run as administrator</strong>

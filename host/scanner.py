@@ -9,6 +9,7 @@ import logging
 
 import vms
 from orchestrator import AnalysisFailed
+from vm import VMError
 
 MAX_QUEUE = 200
 
@@ -28,6 +29,7 @@ class Scanner:
         # A queue left by an earlier start waits for the user: nothing runs without them.
         self.paused = bool(orchestrator.db.queued())
         self._busy = False
+        self._batch = None  # the VM module whose base was checked for the queued scans now running
         self._task = None  # kept, or Python may drop the running task
 
     @property
@@ -82,10 +84,24 @@ class Scanner:
         self._busy, self.current = True, row["id"]
         self.orchestrator.vm = vms.ALL.get(row["vm"], self.orchestrator.vm)
         self.orchestrator.begin(row["id"])
-        self._task = asyncio.create_task(self._run(row["id"], row["timeout_s"]))
+        self._task = asyncio.create_task(self._run(row["id"], row["timeout_s"], queued=True))
 
-    async def _run(self, analysis_id, timeout):
+    async def _verify_base(self, analysis_id):
+        """Hash the whole base disk, before the first and after the last scan of a queue. KVM only."""
+        machine = self.orchestrator.vm
         try:
+            digest = await asyncio.to_thread(machine.verify_base)
+            self.orchestrator.db.log_step(analysis_id, "base_verified", sha256=digest)
+        except VMError as error:
+            self.orchestrator.db.log_step(analysis_id, "base_check_failed", error=str(error))
+            self.orchestrator.blocked = str(error)
+
+    async def _run(self, analysis_id, timeout, queued=False):
+        try:
+            checks = queued and self.orchestrator.use_vm and hasattr(self.orchestrator.vm, "verify_base")
+            if checks and self._batch is not self.orchestrator.vm:
+                self._batch = self.orchestrator.vm
+                await self._verify_base(analysis_id)
             await self.orchestrator.run(analysis_id, timeout, self.boot_timeout)
         except Exception as error:
             logging.exception("Analysis %s stopped on an unexpected error", analysis_id)
@@ -94,7 +110,13 @@ class Scanner:
             if db.get_analysis(analysis_id)["verdict"] in (None, "clean"):
                 db.set_verdict(analysis_id, "inconclusive")
         finally:
-            self.current, self._busy = None, False
+            try:
+                if self._batch and (self.paused or not self.orchestrator.db.queued()):
+                    if self._batch is self.orchestrator.vm:
+                        await self._verify_base(analysis_id)
+                    self._batch = None
+            finally:
+                self.current, self._busy = None, False
         self._next()
 
     def stop(self, analysis_id):
