@@ -548,7 +548,7 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
     if analysis.get("end_reason") == "timeout":
         names = ", ".join(f"{p['name']} (PID {p['pid']})" for p in end_detail.get("running_at_end", []))
         lines.append(f"INCOMPLETE: the time limit of {end_detail.get('time_limit_s')} s ended the observation "
-                     f"before the program ended (still running: {names}). Behaviour after that was not observed, so the verdict "
+                     f"before the program ended (still running: {names or 'not known, the events stopped too early'}). Behaviour after that was not observed, so the verdict "
                      "covers the observed period only and cannot be \"no threat detected\".")
         if end_detail.get("events_missing"):
             lines.append("EVENTS MISSING: Windows was still recording faster than the agent could read when the "

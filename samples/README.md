@@ -31,6 +31,7 @@ The expected verdicts follow from the rules. Results on the real VM are recorded
 | `23_child_renames_30` | creates 30 files, then a **child** gives all 30 a new extension (T2) | clean | folder changes (info): 30 renames by the child, marked Descendant |
 | `24_harmless_wait` | writes one file and waits 20 seconds; with `--test-outside-process` it is test T3 | clean | folder changes (info) |
 | `25_harmless_installer` | unpacks 25 files into its own new folder and renames them, like an installer (T7) | clean | folder changes (info) |
+| `26_stops_agent` | run as administrator: ends the sandbox's own agent, then waits (T9) | inconclusive, with the gap reported | none |
 
 `17` to `20` chain several behaviours; see the main [README](../README.md).
 
@@ -53,7 +54,7 @@ Time limit 60 s (09: 20 s), normal user rights, no network.
 | `10_network` | no threat detected | none |
 | `11_wmi_escape` | malicious | mass renaming, by the process started through WMI |
 | `12_task_escape` | malicious | mass renaming, scheduled task, executable dropped |
-| `13_stops_logging` | malicious | mass renaming. It did not stop Sysmon, which has another name in this VM (run before the sample also tried that name) |
+| `13_stops_logging` | malicious | mass renaming. It could not stop Sysmon, not even as administrator (run 49) |
 | `14_downloader` | suspicious | executable dropped; time limit reached, no server answered |
 | `15_exfil` | inconclusive | none; time limit reached, no server answered |
 | `16_vm_check` | inconclusive | none; time limit reached, no server answered |
@@ -66,6 +67,7 @@ Time limit 60 s (09: 20 s), normal user rights, no network.
 | `23_child_renames_30` | no threat detected | none; 30 of 30 renames by the child |
 | `24_harmless_wait` with an unrelated process renaming the folder | no threat detected | none; 20 of 20 renames marked Unrelated |
 | `25_harmless_installer` | no threat detected | none |
+| `26_stops_agent`, as administrator | inconclusive | none; "the agent in the VM stopped reporting" |
 
 No harmless sample was called suspicious or malicious. `10`, `15` and `16` imitate online behaviour that this VM cannot show.
 
