@@ -507,38 +507,37 @@ class ChoiceTest(ScanCase):
 
 
 class ScriptTest(unittest.TestCase):
-    """The parts of fennec-kvm.sh that can be checked without Linux."""
+    """The parts of fennec-kvm.sh that can be checked without root or a VM."""
+
+    # Devices a sandbox VM must never have (BUILD-GUIDE rule 5).
+    FORBIDDEN = ("interface", "sound", "redirdev", "hostdev", "filesystem", "channel", "tpm", "rng", "shmem", "vsock")
 
     def setUp(self):
         self.text = SCRIPT.read_bytes().decode("utf-8")
 
     def test_same_names_as_the_host(self):
         self.assertNotIn("\r", self.text)  # bash refuses Windows line ends
-        for line in (f"VM={config.KVM_NAME} ", f"NET={config.KVM_NETWORK}\n", f"SNAPSHOT={config.SNAPSHOT}\n",
-                     f"HOST_IP={config.AGENT_API_HOST}\n"):
-            self.assertIn(line, self.text)
+        self.assertIn(f"SBX={config.SBX_ROOT}\n", self.text)
+        self.assertIn(f"BASE_NAME={vm_kvm.SNAPSHOT}\n", self.text)
 
-    def test_firewall_opens_exactly_the_ports_in_use(self):
-        ports = {int(p) for p in re.search(r'OPEN_TCP="(.*)"', self.text).group(1).split(",")}
-        harden = (SCRIPT.parent.parent / "harden-pc.ps1").read_text(encoding="utf-8")
-        for port in ports:
-            self.assertRegex(harden, rf"\b{port}\b")
-        self.assertEqual(ports, {fakenet.HTTP_PORT, fakenet.HTTPS_PORT, config.AGENT_API_PORT, *fakenet.OTHER_PORTS})
-
-    def test_vm_xml(self):
-        bash = r"C:\Program Files\Git\bin\bash.exe" if Path(r"C:\Program Files\Git\bin\bash.exe").exists() else shutil.which("bash")
+    def test_setup_vm_has_no_forbidden_device(self):
+        bash = shutil.which("bash")
         if not bash:
             self.skipTest("no bash")
-        made = subprocess.run([bash, "-c", 'source "$1"; domain_xml "/a b/it\'s & <x>.iso"', "test", SCRIPT.as_posix()],
+        made = subprocess.run([bash, "-c", 'source "$1"; setup_xml vmx', "test", SCRIPT.as_posix()],
                               capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(made.returncode, 0, made.stderr)
         domain = ET.fromstring(made.stdout)
-        self.assertEqual(domain.find("devices/disk[@device='cdrom']/source").get("file"), "/a b/it's & <x>.iso")
-        self.assertRegex(domain.find("devices/interface/mac").get("address"), r"^00:1b:21(:[0-9a-f]{2}){3}$")
-        self.assertEqual(domain.find("devices/interface/source").get("network"), config.KVM_NETWORK)
-        self.assertEqual(domain.find("devices/controller[@type='usb']").get("model"), "none")
-        self.assertRegex(domain.findtext("sysinfo/system/entry[@name='serial']"), r"^[A-Z0-9]{7}$")
-        self.assertNotIn("fennec", " ".join(e.text or "" for e in domain.iter("entry")).lower())
+        self.assertEqual(domain.findtext("name"), "sbx-setup")  # never win10-lite
+        devices = domain.find("devices")
+        for tag in self.FORBIDDEN:
+            self.assertEqual(devices.findall(tag), [], tag)
+        self.assertNotRegex(made.stdout, r"virtio|qxl|spice")
+        self.assertEqual(devices.find("controller[@type='usb']").get("model"), "none")
+        self.assertEqual(devices.find("memballoon").get("model"), "none")
+        self.assertEqual(devices.find("graphics/listen").get("type"), "none")
+        feature = domain.find("cpu/feature")
+        self.assertEqual((feature.get("policy"), feature.get("name")), ("disable", "vmx"))
 
 
 if __name__ == "__main__":
