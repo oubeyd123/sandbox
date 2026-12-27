@@ -107,13 +107,16 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
                 "queue": [{"id": row["id"], "file_name": row["file_name"]} for row in db.queued()],
                 "paused": bool(scanner and scanner.paused), "blocked": scanner.blocked if scanner else None}
 
+    def has_agent_api():
+        return not scanner or scanner.orchestrator.agent_api
+
     def hypervisor(name):
         """The module for a name from the browser; None keeps the current one."""
         if name is None:
             return None
         if name not in vms.ALL:
             raise HTTPException(400, "Unknown virtual machine type.")
-        reason = vms.ALL[name].unavailable()
+        reason = vms.unavailable(vms.ALL[name], has_agent_api())
         if reason:
             raise HTTPException(409, f"{reason}.")
         return vms.ALL[name]
@@ -121,14 +124,14 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
     @app.get("/api/vms")
     def vm_choices():
         current = vms.name_of(scanner.orchestrator.vm) if scanner else None
-        return {"current": current, "choices": vms.choices()}
+        return {"current": current, "choices": vms.choices(has_agent_api())}
 
     @app.get("/api/vm")
     def vm_state(vm: str | None = None):
         if not scanner or not scanner.orchestrator.use_vm:
             return {"ready": True, "state": None, "problems": []}
-        if vm in vms.ALL and vms.ALL[vm].unavailable():
-            return {"ready": False, "state": None, "problems": [f"{vms.ALL[vm].unavailable()}."]}
+        if vm in vms.ALL and (reason := vms.unavailable(vms.ALL[vm], has_agent_api())):
+            return {"ready": False, "state": None, "problems": [f"{reason}."]}
         try:
             return (hypervisor(vm) or scanner.orchestrator.vm).readiness(scanner.orchestrator.snapshot)
         except vm_module.VMError as error:

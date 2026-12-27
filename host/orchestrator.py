@@ -10,6 +10,9 @@
 
 A run can also end early: the user stops it, the limit for the whole run passes, the VM switches
 itself off or the PC sleeps. Each has its own end reason, and none of them can be called clean.
+
+A KVM VM has no network: the task goes in on a disc made in step 2, and receiver.py reads the
+events from its serial port. It listens before the VM starts and stops after the power is cut.
 """
 
 import asyncio
@@ -20,7 +23,9 @@ import time
 from pathlib import Path
 
 import config
+import event_schema
 import power
+import receiver as receiver_module
 import report
 import rules
 import vm as vm_module
@@ -44,11 +49,16 @@ class AnalysisFailed(Exception):
 
 class Orchestrator:
     def __init__(self, db, live, use_vm=True, headless=False, keep_vm=False, snapshot=config.SNAPSHOT,
-                 vm=vm_module, say=print, fakenet=None):
+                 vm=vm_module, say=print, fakenet=None, store=None, agent_api=True, serial=False):
         self.db, self.live, self.vm = db, live, vm
         self.fakenet = fakenet  # FakeInternet, or None: the VM then has no network at all
         self.use_vm, self.headless, self.keep_vm, self.snapshot = use_vm, headless, keep_vm, snapshot
         self.say = say
+        self.store = store or event_schema.event_store(db, live, rules.Detector(db))
+        self.agent_api = agent_api  # is the HTTP API for agents with a network running?
+        self.serial = serial  # without a VM: listen on a socket for the simulator
+        self.test_outside = False  # analyze.py only: the agent starts an unrelated process first (test T3)
+        self.receiver = None
         self.stop_requested = self.forced = False
         self.limit_reached = self.vm_gone = False
         self.blocked = None  # why no analysis may start: the VM could not be reset
@@ -59,6 +69,14 @@ class Orchestrator:
     def run_limit(self):
         """Seconds from the VM's start until it is switched off whatever happens, or None."""
         return getattr(self.vm, "RUN_LIMIT", None) if self.use_vm else None
+
+    @property
+    def clean_name(self):
+        """The snapshot, or for KVM the base disk, that every run must start from."""
+        return getattr(self.vm, "SNAPSHOT", None) or self.snapshot
+
+    def by_serial(self, vm=None):
+        return vms.by_serial(vm or self.vm) if self.use_vm else self.serial
 
     async def analyze(self, sample, timeout, test_folder, boot_timeout=600, as_admin=False, fake_net=True):
         """Run one analysis and return (analysis id, report paths)."""
@@ -83,13 +101,15 @@ class Orchestrator:
         if not queued:
             self._clear()
         # "preparing" until the VM is reset, so an agent of the old VM cannot take the task.
+        no_network = self.by_serial(vm)
+        fake_net = fake_net and not no_network
         analysis = self.db.create_analysis(name, sha256, len(content), timeout, test_folder, str(stored),
                                            status="queued" if queued else "preparing", as_admin=as_admin,
                                            fake_net=fake_net, vm=vms.name_of(vm or self.vm) if self.use_vm else None)
         analysis_id = analysis["id"]
         rights = "administrator" if as_admin else "normal user"
         self.say(f"Analysis {analysis_id}: {name}, SHA-256 {sha256}, runs as {rights}, "
-                 f"fake internet {'on' if fake_net else 'off'}")
+                 + ("no network" if no_network else f"fake internet {'on' if fake_net else 'off'}"))
         self.db.log_step(analysis_id, "sample_received", file=name, sha256=sha256, size=len(content), rights=rights)
         return analysis_id
 
@@ -111,17 +131,22 @@ class Orchestrator:
         """Cut the VM's power at once. Blocks until it is off; raises VMError if it stays on."""
         self.forced = self.stop_requested = True
         if self.use_vm:
-            self.vm.power_off()
+            self._cut_power()
+
+    def _cut_power(self):
+        if self.receiver:
+            self.receiver.expect_end()
+        self.vm.power_off()
 
     def recheck(self):
         """Try the failed reset again; raises AnalysisFailed if the VM is still not clean."""
         try:
-            self.vm.restore(self.snapshot)
+            self.vm.restore(self.clean_name)
             current = self.vm.details().get("current_snapshot")
         except vm_module.VMError as error:
             self.blocked = f"The VM could not be reset: {error}"
             raise AnalysisFailed(self.blocked) from None
-        if current != self.snapshot:
+        if current != self.clean_name:
             self.blocked = f"After the restore the VM is on '{current}'"
             raise AnalysisFailed(self.blocked)
         self.blocked = None
@@ -130,7 +155,7 @@ class Orchestrator:
         """Runs in the timer's own thread, so nothing that hangs in the VM or here can delay it."""
         self.limit_reached = True
         try:
-            self.vm.power_off()
+            self._cut_power()
             self.db.log_step(analysis_id, "run_limit_power_off", limit_s=self.run_limit)
         except vm_module.VMError as error:
             self.db.log_step(analysis_id, "run_limit_power_off_failed", error=str(error))
@@ -139,10 +164,12 @@ class Orchestrator:
         """Refuse to run on a VM that is not isolated, before anything is touched."""
         if self.blocked:
             raise AnalysisFailed(f"Not started: {self.blocked}")
+        if self.use_vm and not self.agent_api and not self.by_serial():
+            raise AnalysisFailed(f"Not started: {vms.NEEDS_AGENT_API}")
         if not self.use_vm or not hasattr(self.vm, "readiness"):
             return
         try:
-            result = await asyncio.to_thread(self.vm.readiness, self.snapshot)
+            result = await asyncio.to_thread(self.vm.readiness, self.clean_name)
         except vm_module.VMError as error:
             raise AnalysisFailed(f"Not started: the VM could not be checked: {error}") from None
         if not result["ready"]:
@@ -151,7 +178,8 @@ class Orchestrator:
     async def run(self, analysis_id, timeout, boot_timeout=600):
         """Everything after prepare(). Returns the report paths."""
         limit, touched = None, False
-        fake = self.fakenet if self.fakenet and self.db.get_analysis(analysis_id).get("fake_net", 1) else None
+        serial = self.by_serial()
+        fake = self.fakenet if self.fakenet and not serial and self.db.get_analysis(analysis_id).get("fake_net", 1) else None
         try:
             await self._check_ready()
             if self.use_vm:
@@ -163,7 +191,7 @@ class Orchestrator:
                                  problems="; ".join(problems) or None)
                 if problems:
                     self.say("Fake internet: some ports could not be used: " + "; ".join(problems))
-            else:
+            elif not serial:
                 self.db.log_step(analysis_id, "fake_internet_off")
             touched = True
             if self.run_limit:
@@ -172,6 +200,7 @@ class Orchestrator:
             await self._reset(analysis_id, "before", limit)
             await self._wait_for_agent(analysis_id, boot_timeout)
             end_reason, detail = await self._watch(analysis_id, timeout)
+            await self._close_receiver(analysis_id, end_reason, detail)
             self.db.finish(analysis_id, "ended", end_reason, detail)
             self.say(f"Analysis {analysis_id}: {describe_end(end_reason, detail)}")
         except AnalysisFailed as error:
@@ -179,6 +208,7 @@ class Orchestrator:
             self.db.finish(analysis_id, "failed", error.reason, None, str(error))
             self.say(f"Analysis {analysis_id} failed: {error}")
         finally:
+            await self._close_receiver(analysis_id)
             if fake:
                 self.db.log_step(analysis_id, "fake_internet_stopped", **await asyncio.to_thread(fake.stop))
             self.live.publish(analysis_id, {"type": "analysis", "analysis": self.db.get_analysis(analysis_id)})
@@ -198,6 +228,49 @@ class Orchestrator:
         paths = await asyncio.to_thread(report.write, self.db, analysis_id)
         self.say(f"Verdict: {verdict}. Report: {paths['markdown']}")
         return paths
+
+    async def _close_receiver(self, analysis_id, reason=None, detail=None):
+        """Cut the power, take in what the VM had already sent, and record how complete it was."""
+        receiver = self.receiver
+        if not receiver:
+            return
+        receiver.expect_end()
+        if self.use_vm and not self.keep_vm:
+            try:
+                await asyncio.to_thread(self.vm.power_off)
+            except vm_module.VMError as error:  # the reset that follows fails too, and blocks the next run
+                self.db.log_step(analysis_id, "power_off_failed", error=str(error))
+        numbers = await asyncio.to_thread(receiver.stop)
+        self.receiver = None
+        self.db.log_step(analysis_id, "events_received", **numbers)
+        if detail is None:
+            return
+        if numbers["error"]:
+            detail["monitoring_problems"].append("this PC could not store everything the VM sent")
+        if reason == "finished":
+            # What arrived during the power cut may show a process that nobody watched to its end.
+            running = rules.engine_for(self.db, analysis_id).run_status()["running"]
+            if running:
+                detail["running_at_end"] = [{"pid": p["pid"], "name": p["name"], "start_event": p["start_id"]}
+                                            for p in running]
+                detail["monitoring_problems"].append(
+                    "a process of the sample started just before the VM was switched off, and what it did was not seen")
+
+    async def _listen(self, analysis_id):
+        """Before the VM starts: make its disks and listen for its serial port."""
+        analysis = {**self.db.get_analysis(analysis_id), "test_outside": self.test_outside}
+        try:
+            if self.use_vm:
+                path = await asyncio.to_thread(self.vm.prepare_run, analysis)
+                self.db.log_step(analysis_id, "run_prepared", test_outside=self.test_outside)
+            else:
+                path = receiver_module.socket_folder(analysis_id)
+            receiver = receiver_module.Receiver(self.db, self.live, self.store, analysis_id, path)
+            receiver.listen()
+        except OSError as error:
+            raise AnalysisFailed(f"The serial port's socket could not be made: {error}") from None
+        self.receiver = receiver
+        self.say(f"Listening for the agent on {path}")
 
     async def _interruption(self):
         """Why the run must end now, as (end reason, sentence), or None."""
@@ -231,18 +304,22 @@ class Orchestrator:
         if not self.use_vm:
             self.db.log_step(analysis_id, f"vm_{when}_skipped", reason="--no-vm: no VM control")
             if when == "before":
+                if self.by_serial():
+                    await self._listen(analysis_id)
                 self.db.set_waiting(analysis_id)
             return
         try:
             self.db.log_step(analysis_id, f"vm_{when}_state", **await asyncio.to_thread(self.vm.details))
             started = time.monotonic()
-            await asyncio.to_thread(self.vm.restore, self.snapshot)
+            await asyncio.to_thread(self.vm.restore, self.clean_name)
             facts = await asyncio.to_thread(self.vm.details)
-            self.db.log_step(analysis_id, f"snapshot_restored_{when}", snapshot=self.snapshot,
+            self.db.log_step(analysis_id, f"snapshot_restored_{when}", snapshot=self.clean_name,
                              seconds=round(time.monotonic() - started, 1), **facts)
-            if facts.get("current_snapshot") != self.snapshot:
+            if facts.get("current_snapshot") != self.clean_name:
                 raise AnalysisFailed(f"After the restore the VM is on '{facts.get('current_snapshot')}'")
             if when == "before":
+                if self.by_serial():
+                    await self._listen(analysis_id)
                 await self._check_stop_requested()
                 self.db.set_waiting(analysis_id)
                 if limit:
@@ -263,13 +340,24 @@ class Orchestrator:
             await self._check_stop()
 
     async def _wait_for_agent(self, analysis_id, boot_timeout):
+        if self.use_vm:
+            boot_timeout = min(boot_timeout, getattr(self.vm, "AGENT_WAIT", boot_timeout))
         deadline = time.monotonic() + boot_timeout
         while self.db.get_analysis(analysis_id)["status"] == "waiting":
             await self._check_stop()
             if time.monotonic() > deadline:
-                raise AnalysisFailed(f"The agent did not connect within {boot_timeout} s of the VM start")
+                raise AnalysisFailed(f"The agent did not connect within {boot_timeout} s of the VM start"
+                                     + (self._what_came() if self.receiver else ""))
             await asyncio.sleep(1)
         self.say("Agent connected and has the task")
+
+    def _what_came(self):
+        """How far the serial link got, to tell a VM that hangs from an agent that is wrong."""
+        if self.receiver.protocol.refused:
+            return f": its hello was for another run ({self.receiver.protocol.refused})"
+        if self.receiver.received:
+            return ": something arrived on the serial port, but no valid hello"
+        return ": nothing arrived on the serial port (Windows did not reach the desktop, or its agent did not start)"
 
     async def _watch(self, analysis_id, timeout):
         """Feed events to a fresh engine until the sample's tree has ended or time runs out."""
