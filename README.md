@@ -4,7 +4,7 @@ Runs an unknown Windows program in an isolated, throwaway virtual machine, recor
 
 The main setup is **KVM on Linux**: every scan starts from the same sealed Windows disk with an empty overlay, the sample goes in on a read-only disc, events come out through a serial port, and the VM has no network card. VirtualBox on Windows remains as the older alternative.
 
-**State on 27 December 2026:** tested with made-up events and simulated VM tools. [PROGRESS.md](PROGRESS.md) lists what has and has not been shown on the real VM.
+**State on 27 December 2026:** working on the real KVM VM. All 26 test samples were scanned in it. [PROGRESS.md](PROGRESS.md) lists every acceptance test with its real and simulated result, and [docs/results](docs/results/) holds example reports.
 
 **Only analyze harmless samples.** Fennec does not detect an escape from the VM.
 
@@ -104,7 +104,7 @@ Documents:
 
 ## Test samples
 
-How to build them, and the expected verdict of `00`–`16` and `21`–`23`, is in [samples/README.md](samples/README.md). All but `00_nothing`, which does nothing, refuse to run anywhere but the lab VM. `17`–`20` chain several behaviours, to exercise many findings at once:
+How to build them, and the expected and the real verdict of each, is in [samples/README.md](samples/README.md). All but `00_nothing`, which does nothing, refuse to run anywhere but the lab VM. `17`–`20` chain several behaviours, to exercise many findings at once:
 
 | Sample | What it imitates | Main findings |
 |---|---|---|
@@ -121,6 +121,6 @@ Run `17` and `20` as administrator for the full effect; `18` and `19` work as a 
 cd host && .venv/bin/python -m unittest
 ```
 
-The agent's tests (`agent/test_*.py`) need Windows.
+`agent/test_channel.py` runs anywhere; the agent's other tests need Windows.
 
 Without a VM, a full analysis can be simulated: run `main.py --no-vm` and start a scan (or `analyze.py sample.exe --no-vm`) and, in a second window, `simulate_vm.py --scenario ransom` (or `benign`, `audit`, `slow`).

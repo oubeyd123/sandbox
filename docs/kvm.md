@@ -38,11 +38,14 @@ events.sock  <-------- COM1 (one direction) <--------------------------'  and th
 
 Needed on the host: KVM, libvirt, `qemu-img`, `xorriso`, `virt-viewer`, Python 3 and, to build the samples, `mcs` (Mono). Nested virtualization must be off and AppArmor on. Your user must be in the group `libvirt`.
 
-1. **Check `win10-lite`.** With that VM shut off, as a normal user: `bash host/kvm/check-win10.sh`. It works on a copy and tests the serial port, Sysmon and the recording of renames.
-2. **Copy it.** `sudo bash host/kvm/fennec-kvm.sh import` copies the disk and defines a maintenance VM named `sbx-setup`. The VMs `win10` and `win10-lite` are never changed.
-3. **Install Fennec's part inside the copy** from the setup disc (`sudo bash host/kvm/fennec-kvm.sh cd`). The VM has no internet, so the disc holds everything: Python, its packages and Sysmon, each checked by hash.
-4. **Restart `sbx-setup` once** and confirm that Windows reaches the desktop and starts the agent with nobody touching it. Then shut it down.
-5. **Seal it.** `sudo bash host/kvm/fennec-kvm.sh seal` writes the disk as one file without a backing file, hashes it and makes it read-only.
+1. **Python environment and page.** `python3 -m venv host/.venv && host/.venv/bin/pip install -r host/requirements.txt`, then `cd dashboard && npm ci && npm run build`.
+2. **Check `win10-lite`.** With that VM shut off, as a normal user: `bash host/kvm/check-win10.sh`. It works on a copy and tests the serial port, Sysmon and the recording of renames.
+3. **Build the setup disc**, as a normal user: `bash host/kvm/fennec-kvm.sh cd`. The VM has no internet, so the disc holds everything: Python, its packages and Sysmon, each checked by hash.
+4. **Copy the VM.** `sudo bash host/kvm/fennec-kvm.sh import` copies the disk and defines a maintenance VM named `sbx-setup`. The VMs `win10` and `win10-lite` are never changed.
+5. **Turn off Tamper Protection inside the copy.** Start it (`virsh -c qemu:///system start sbx-setup && virt-viewer -c qemu:///system --attach sbx-setup`), then Windows Security > Virus & threat protection > Manage settings > Tamper Protection. Windows lets no script do this. While it is on, Defender stays on and may delete samples.
+6. **Install Fennec's part.** In the VM, open the CD drive `SBXSETUP` and double-click `setup.cmd`. It ends by shutting Windows down. On the laptop above it took about two minutes.
+7. **Start `sbx-setup` once more and touch nothing** for 4 minutes, so the agent shows that it starts by itself. Then `virsh -c qemu:///system shutdown sbx-setup`.
+8. **Seal it.** `sudo bash host/kvm/fennec-kvm.sh seal` writes the disk as one file without a backing file, hashes it and makes it read-only. It refuses if step 6 or 7 did not succeed.
 
 ## Scan
 
@@ -66,8 +69,8 @@ These limits are printed in every KVM report:
 
 | What you see | What to do |
 |---|---|
-| "The sealed base disk ... does not exist yet" | Do steps 2 to 5 above |
+| "The sealed base disk ... does not exist yet" | Do steps 3 to 8 above |
 | "The base disk has changed since it was sealed" | Do not scan. Find out why, then import and seal again |
 | "Shut down win10-lite first" | Shut that VM down inside Windows |
 | "Nested virtualization is on" | It must be off in the `kvm_intel` or `kvm_amd` module |
-| The agent did not connect | Windows stopped at a password screen, or the agent does not start at login. Repeat step 4 with a new copy |
+| The agent did not connect | Windows stopped at a password screen, or the agent does not start at login. Repeat from step 4 (`remove-setup` first) |

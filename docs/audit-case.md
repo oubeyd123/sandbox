@@ -5,7 +5,17 @@
 
 **Short answer.** The process that did the renames is PID 900, not the launched file. If PID 900 is outside the sample's tree, the 30 renames do not count against the sample: the verdict goes from **Malicious** to **No threat detected**, or to **Inconclusive** if any events are missing. If PID 900 is in the tree, or linked to it by evidence, the verdict stays Malicious and the report names PID 900 as the actor.
 
-The trace is reproduced in `host/test_rules.py` (`SampleModeTest`), `host/test_report.py` (`RelationshipTest`) and the simulator (`simulate_vm.py --scenario audit`), so the answers below are checked by tests with made-up events. The run on the real VM (test T3) is tracked in [PROGRESS.md](../PROGRESS.md).
+The trace is reproduced in `host/test_rules.py` (`SampleModeTest`), `host/test_report.py` (`RelationshipTest`) and the simulator (`simulate_vm.py --scenario audit`), so the answers below are checked by tests with made-up events.
+
+**Also shown on the real VM (27 December 2026):**
+
+| Run | Who renamed the files | Attributed to | Relationship | Verdict |
+|---|---|---|---|---|
+| [35](results/35_unrelated_process.html): a harmless sample waits while an unrelated process renames the folder | `powershell.exe`, PID 3980 | that process, for 20 of 20 renames | Unrelated | **No threat detected** |
+| [7](results/07_child_renames.html): the sample's child renames the folder | the child, PID 2092, not the launched file (PID 3732) | the child, for 19 of 19 renames | Descendant | **Malicious** |
+| [22](results/22_scheduled_task.html): a copy of the sample, started by the Task Scheduler, renames the folder | `lab_updater.exe`, PID 3752 | that process | Linked, citing the event that wrote its file | **Malicious** |
+
+The same kind of renames gives three different answers, because only the relationship of the acting process differs. (The brief says 30 renames; the test folder holds 19 files, plus one that the sample of run 35 wrote. Run 15 covers 30: a child renamed 30 of 30 files that the sample had made.)
 
 ## 01 Relations between the processes, and who did the renames
 

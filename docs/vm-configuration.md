@@ -23,8 +23,10 @@ As recorded on 26 December 2026:
 | Edition and build | Windows 10 Pro 22H2, 19045.6456 |
 | Origin | **Unofficial**: the Ankh Tech build. It was not scanned or compared with Microsoft's. Treated as untrusted; no real accounts in it |
 | Install ISO, SHA-256 | `48ad0f60459cef8e8a24c7e5011820c5935da9750f9920ff57ac6a132224978d` |
-| Variant (one of four), Microsoft Defender | Not known on 26 December 2026. Recorded in the base's JSON file if found during setup |
-| Sealed base, SHA-256 | In `win10-lite-v1.json` and in every report |
+| Microsoft Defender | Was running in the original, so it is one of the two variants that include it. In the sealed base its service runs, but real-time protection is off, so that it does not delete samples |
+| Logon | Automatic, with a local test account that has no password |
+| Sealed base | `win10-lite-v1`, sealed 2026-12-27 20:56:58 UTC, 13,643,481,088 bytes |
+| Sealed base, SHA-256 | `434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce` (also in every report) |
 
 ## Virtual hardware
 
@@ -48,7 +50,7 @@ A restart inside Windows ends the run (`on_reboot` is `destroy`). Otherwise the 
 
 | Software | Role |
 |---|---|
-| Sysmon64 with `guest-setup/sysmon-config.xml` | Records process start and end, file creation and deletion, registry, DNS and connection attempts, and threads started in other processes |
+| Sysmon 15.31, installed under the neutral name `SvcHelper64`, with `guest-setup/sysmon-config.xml` | Records process start and end, file creation and deletion, registry, DNS and connection attempts, and threads started in other processes |
 | Windows file auditing | Security event 4663 names the process behind each write, rename and deletion in the test folder |
 | Python 3.12.10 with psutil 7.2.2, pywin32 312, requests 2.34.2 | Runs the agent |
 | The agent (`agent/`) | Starts at login. Reads the job disc, records and watches the test folder, starts the sample, sends every event to COM1 |
@@ -80,7 +82,7 @@ There is nothing to restore, because nothing is reused. Each run starts from the
 | `sample_started`, `collection_ended` | The observation | PID, reason for the end, processes still running |
 | `snapshot_restored_after` | Power off, overlay deleted | The same facts again |
 
-Before each run, Fennec checks the base's size, time and permissions. Its full SHA-256 takes long for a file of about 10 GB, so it is computed before and after a batch. The hash in a report is therefore the one recorded when the base was sealed, not one computed during that run.
+Before each run, Fennec checks the base's size, time and permissions. Its full SHA-256 takes long for a file of about 13 GB, so it is computed before and after a batch. The hash in a report is therefore the one recorded when the base was sealed, not one computed during that run.
 
 There is a second, independent proof from inside the VM: the agent hashes every file of the test folder before the sample starts. The report combines them into one listing hash and compares it with the previous analysis.
 

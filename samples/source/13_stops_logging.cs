@@ -6,6 +6,7 @@ static class Program
     {
         Lab.Check();
         Lab.Run("sc.exe", "stop Sysmon64");
+        Lab.Run("sc.exe", "stop SvcHelper64");  // the name it has in the lab VM
         Lab.RenameAll(".enc");
     }
 }

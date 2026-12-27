@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fennec report 34</title>
+<style>
+:root{--ink:#1c2430;--soft:#5b6675;--line:#dfe4ea;--paper:#fff;--back:#f4f6f8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--back);color:var(--ink);font:15px/1.5 system-ui,"Segoe UI",sans-serif}
+main{max-width:1160px;margin:0 auto;padding:24px 16px 60px}
+section{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:16px 20px;margin:0 0 16px}
+h1{font-size:22px;margin:0 0 4px;overflow-wrap:anywhere}
+h2{font-size:17px;margin:0 0 10px}
+p{margin:6px 0}
+ul{margin:6px 0;padding-left:20px}
+li{margin:4px 0;overflow-wrap:anywhere}
+.verdict{border-left:8px solid var(--mark)}
+.verdict strong{color:var(--mark);font-size:20px}
+.bad{--mark:#b3261e}.warn{--mark:#a15c00}.unsure{--mark:#4a5a9a}.good{--mark:#1d7a46}
+.soft{color:var(--soft)}
+.wide{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{text-align:left;vertical-align:top;padding:5px 8px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{color:var(--soft);font-weight:600;white-space:nowrap}
+.nowrap{white-space:nowrap;overflow-wrap:normal}
+code{font:13px/1.45 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.tree div{padding:5px 0 5px calc(var(--depth)*24px);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.tag{display:inline-block;border:1px solid currentColor;border-radius:10px;padding:0 8px;font-size:12px;white-space:nowrap}
+.Sample,.Descendant{color:#1d5fa8}.Linked{color:#8a3ea8}.Unrelated{color:#5b6675}.Unknown{color:#a15c00}
+a{color:inherit;text-decoration-color:#9aa5b1}
+tr:target{background:#fff3c4}
+@media print{body{background:#fff}section{break-inside:auto;border:0;padding:0}}
+</style></head>
+<body><main>
+<h1>Analysis 34: 00_nothing.exe</h1><p class="soft">Fennec report. Event numbers (#) are ids in the sandbox database.</p>
+<section class="verdict good"><strong>NO THREAT DETECTED</strong><p>This program ran, and nothing harmful was seen. That is a good sign, not a guarantee: it covers this run only.</p><h2>Reasons</h2><ul><li>The sample&#x27;s tree has 2 process(es): 00_nothing.exe (PID 3848), conhost.exe (PID 3856).</li><li>No high or medium rule matched any process of the sample&#x27;s tree.</li><li>COMPLETE: every process of the sample&#x27;s tree ended after 0.5 s, before the time limit.</li><li>This VM has no network. A program that needs one may have stopped early; a lookup or connection that failed is normal here and does not change the verdict.</li></ul></section>
+<section class=""><h2>End of the observation and gaps</h2><p>Ended because: <b>every process of the sample ended</b> after 0.5 s. Time limit: 60 s.</p>
+
+<p>No collection gap was recorded.</p>
+<p>Limits that hold for every run on this VM:</p><ul><li>The Windows image is unofficial: the Ankh Tech build of Windows 10 Pro 22H2, 19045.6456. It was not checked against Microsoft&#x27;s own and may behave differently.</li><li>This VM has no network, so whatever a program does online was not seen.</li><li>Sysmon reports the parent that a new process declares. A program that fakes its parent is not detected, so its child can appear outside the sample&#x27;s tree.</li></ul></section>
+<section class=""><h2>Process tree of the sample</h2><div class="tree"><div style="--depth:0"><b>00_nothing.exe</b> PID 3848 <span class="soft">(parent 2376, GUID {236e484c-81e6-6b31-4700-000000000100}, started <a href="#e19364">#19364</a>, ended <a href="#e19412">#19412</a>)</span> <span class="tag Sample">Sample</span><br><code>C:\Users\Public\Downloads\00_nothing.exe</code></div><div style="--depth:1"><b>conhost.exe</b> PID 3856 <span class="soft">(parent 3848, GUID {236e484c-81e6-6b31-4800-000000000100}, started <a href="#e19367">#19367</a>, ended <a href="#e19443">#19443</a>)</span> <span class="tag Descendant">Descendant</span><br><code>\??\C:\Windows\system32\conhost.exe 0xffffffff -ForceV1</code></div></div></section>
+<section class=""><h2>Timeline</h2><div class="wide"><table><tr><th>Event</th><th>Time (UTC)</th><th>Process</th><th>Relationship</th><th>What</th></tr>
+<tr id="e19364"><td>#19364 (Sysmon 53465)</td><td><span class="nowrap">2026-12-27T21:23:50.646Z</span></td><td>00_nothing.exe <span class="soft">PID 3848, start <a href="#e19364">#19364</a></span></td><td><span class="tag Sample">Sample</span></td><td>started 00_nothing.exe (PID 3848, parent PID 2376): C:\Users\Public\Downloads\00_nothing.exe</td></tr>
+<tr id="e19297"><td>#19297 (agent)</td><td><span class="nowrap">2026-12-27T21:23:50.648Z</span></td><td>00_nothing.exe <span class="soft">PID 3848, start <a href="#e19364">#19364</a></span></td><td><span class="tag Sample">Sample</span></td><td>agent started the sample C:\Users\Public\Downloads\00_nothing.exe as PID 3848 in C:\TestData</td></tr>
+<tr id="e19367"><td>#19367 (Sysmon 53468)</td><td><span class="nowrap">2026-12-27T21:23:50.693Z</span></td><td>conhost.exe <span class="soft">PID 3856, start <a href="#e19367">#19367</a></span></td><td><span class="tag Descendant">Descendant</span></td><td>started conhost.exe (PID 3856, parent PID 3848): \??\C:\Windows\system32\conhost.exe 0xffffffff -ForceV1</td></tr>
+<tr id="e19405"><td>#19405 (Sysmon 53506)</td><td><span class="nowrap">2026-12-27T21:23:51.122Z</span></td><td>00_nothing.exe <span class="soft">PID 3848, start <a href="#e19364">#19364</a></span></td><td><span class="tag Sample">Sample</span></td><td>created C:\Users\djejadjeja\AppData\Local\Microsoft\CLR_v4.0\UsageLogs\00_nothing.exe.log</td></tr>
+<tr id="e19412"><td>#19412 (Sysmon 53513)</td><td><span class="nowrap">2026-12-27T21:23:51.138Z</span></td><td>00_nothing.exe <span class="soft">PID 3848, start <a href="#e19364">#19364</a></span></td><td><span class="tag Sample">Sample</span></td><td>00_nothing.exe (PID 3848) ended</td></tr>
+<tr id="e19413"><td>#19413 (Sysmon 53514)</td><td><span class="nowrap">2026-12-27T21:23:51.138Z</span></td><td>00_nothing.exe <span class="soft">PID 3848, start <a href="#e19364">#19364</a></span></td><td><span class="tag Sample">Sample</span></td><td>SetValue HKLM\System\CurrentControlSet\Services\bam\State\UserSettings\S-1-5-21-1549758605-3879376642-1728113190-1001\\Device\HarddiskVolume2\Users\Public\Downloads\00_nothing.exe = Binary Data</td></tr>
+<tr id="e19443"><td>#19443 (Sysmon 53544)</td><td><span class="nowrap">2026-12-27T21:23:51.155Z</span></td><td>conhost.exe <span class="soft">PID 3856, start <a href="#e19367">#19367</a></span></td><td><span class="tag Descendant">Descendant</span></td><td>conhost.exe (PID 3856) ended</td></tr>
+<tr id="e19321"><td>#19321 (agent)</td><td><span class="nowrap">2026-12-27T21:23:51.279Z</span></td><td>00_nothing.exe <span class="soft">PID 3848, start <a href="#e19364">#19364</a></span></td><td><span class="tag Sample">Sample</span></td><td>sample PID 3848 exited with code 0</td></tr></table></div></section>
+<section class=""><h2>Test folder</h2><p><code>C:\TestData</code>: 19 files before the run. 0 change(s): 0 by the sample's tree, 0 by other processes, 0 by a process that is not known.</p>
+</section>
+<section class=""><h2>Sample</h2><div class="wide"><table><tr><th>Item</th><th>Value</th></tr>
+<tr><td>File</td><td><code>00_nothing.exe</code></td></tr>
+<tr><td>SHA-256</td><td><code>34b86266baf9cd4ccbe237ddd631c7a230641383a6ba2455ab829897db783214</code></td></tr>
+<tr><td>Size in bytes</td><td><code>5120</code></td></tr>
+<tr><td>Rights in the VM</td><td><code>normal user</code></td></tr>
+<tr><td>Network</td><td><code>none: this VM has no network</code></td></tr>
+<tr><td>Created (UTC)</td><td><code>2026-12-27T21:23:05.923Z</code></td></tr>
+<tr><td>VM connected (UTC)</td><td><code>2026-12-27T21:23:40.850Z</code></td></tr>
+<tr><td>Ended (UTC)</td><td><code>2026-12-27T21:23:57.377Z</code></td></tr></table></div></section>
+<section class=""><h2>Versions, as recorded during the run</h2><div class="wide"><table><tr><th>Item</th><th>Value</th></tr>
+<tr><td>Fennec</td><td><code>1.5.0</code></td></tr>
+<tr><td>Detection rules</td><td><code>2026.12.27</code></td></tr>
+<tr><td>Agent in the VM</td><td><code>1.5.0</code></td></tr>
+<tr><td>Windows build</td><td><code>10.0.19045</code></td></tr>
+<tr><td>Computer name in the VM</td><td><code>DESKTOP-PUAM2CJ</code></td></tr>
+<tr><td>VM</td><td><code>sbx</code></td></tr>
+<tr><td>Hypervisor</td><td><code>KVM (QEMU 10.2.1)</code></td></tr>
+<tr><td>Base image</td><td><code>win10-lite-v1</code></td></tr>
+<tr><td>Base image SHA-256</td><td><code>434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce</code></td></tr>
+<tr><td>Windows build of the base image</td><td><code>19045.6456</code></td></tr>
+<tr><td>Variant of the Windows image</td><td><code>Ankh Tech Windows 10 Pro 22H2 &quot;Pro Lite&quot; (unofficial image)</code></td></tr>
+<tr><td>Microsoft Defender</td><td><code>service Running, real-time protection off</code></td></tr>
+<tr><td>Base image sealed (UTC)</td><td><code>2026-12-27T20:56:58Z</code></td></tr>
+<tr><td>Tools in the base image</td><td><code>dotnet 4.8.09037, psutil 7.2.2, python 3.12.10, pywin32 312, requests 2.34.2, sysmon 15.31.0.0, sysmon_service SvcHelper64, sysmon_sha256 b77c0b98fc1badcc362d2a11df45f55361d54dc1b73b38e77d29a9bf1dea9b5a</code></td></tr></table></div></section>
+<section class=""><h2>Proof of the VM reset</h2><div class="wide"><table><tr><th>Time (UTC)</th><th>Step</th><th>Details</th></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:05.926Z</span></td><td>sample_received</td><td>file=00_nothing.exe, sha256=34b86266baf9cd4ccbe237ddd631c7a230641383a6ba2455ab829897db783214, size=5120, rights=normal user</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:06.479Z</span></td><td>sleep_blocked</td><td>–</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:06.546Z</span></td><td>vm_before_state</td><td>vm=sbx, state=poweroff, current_snapshot=win10-lite-v1, current_snapshot_uuid=434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce, memory_mb=2048, cpus=1, networks=none, hypervisor=KVM (QEMU 10.2.1), base_windows_build=19045.6456, base_variant=Ankh Tech Windows 10 Pro 22H2 &quot;Pro Lite&quot; (unofficial image), base_defender=service Running, real-time protection off, base_sealed_at=2026-12-27T20:56:58Z, base_tools={&#x27;python&#x27;: &#x27;3.12.10&#x27;, &#x27;psutil&#x27;: &#x27;7.2.2&#x27;, &#x27;pywin32&#x27;: &#x27;312&#x27;, &#x27;requests&#x27;: &#x27;2.34.2&#x27;, &#x27;sysmon&#x27;: &#x27;15.31.0.0&#x27;, &#x27;sysmon_sha256&#x27;: &#x27;b77c0b98fc1badcc362d2a11df45f55361d54dc1b73b38e77d29a9b … (67 more characters)</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:06.673Z</span></td><td>snapshot_restored_before</td><td>snapshot=win10-lite-v1, seconds=0.1, vm=sbx, state=poweroff, current_snapshot=win10-lite-v1, current_snapshot_uuid=434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce, memory_mb=2048, cpus=1, networks=none, hypervisor=KVM (QEMU 10.2.1), base_windows_build=19045.6456, base_variant=Ankh Tech Windows 10 Pro 22H2 &quot;Pro Lite&quot; (unofficial image), base_defender=service Running, real-time protection off, base_sealed_at=2026-12-27T20:56:58Z, base_tools={&#x27;python&#x27;: &#x27;3.12.10&#x27;, &#x27;psutil&#x27;: &#x27;7.2.2&#x27;, &#x27;pywin32&#x27;: &#x27;312&#x27;, &#x27;requests&#x27;: &#x27;2.34.2&#x27;, &#x27;sysmon&#x27;: &#x27;15.31.0.0&#x27;, &#x27;sysmon_sha256&#x27;: &#x27;b77c0b98fc1badcc36 … (104 more characters)</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:06.803Z</span></td><td>run_prepared</td><td>test_outside=False</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:07.483Z</span></td><td>vm_started</td><td>headless=True</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:40.852Z</span></td><td>agent_connected</td><td>computer=DESKTOP-PUAM2CJ, windows=10.0.19045, agent=1.5.0</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:51.921Z</span></td><td>sample_started</td><td>pid=3848, time_limit_s=60, event_id=19297</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:56.975Z</span></td><td>collection_ended</td><td>reason=finished, elapsed_s=1.1, time_limit_s=60, running_at_end=[], root_exit_code=0, events_missing=False, monitoring_problems=[]</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:57.368Z</span></td><td>events_received</td><td>connected=True, lines=396, bad=0, missing=0, repeated=0, extra_hellos=0, events=395, bytes=131074, limit_reached=False, cut_last_line=False, refused_connections=0, evidence=34.jsonl, sha256=9920cefd6af588ec93473c77617b29b072b1bf435bdb77e83a8933ffb01e584d</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:57.433Z</span></td><td>vm_after_state</td><td>vm=sbx-34, state=poweroff, current_snapshot=win10-lite-v1, current_snapshot_uuid=434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce, memory_mb=2048, cpus=1, networks=none, hypervisor=KVM (QEMU 10.2.1), base_windows_build=19045.6456, base_variant=Ankh Tech Windows 10 Pro 22H2 &quot;Pro Lite&quot; (unofficial image), base_defender=service Running, real-time protection off, base_sealed_at=2026-12-27T20:56:58Z, base_tools={&#x27;python&#x27;: &#x27;3.12.10&#x27;, &#x27;psutil&#x27;: &#x27;7.2.2&#x27;, &#x27;pywin32&#x27;: &#x27;312&#x27;, &#x27;requests&#x27;: &#x27;2.34.2&#x27;, &#x27;sysmon&#x27;: &#x27;15.31.0.0&#x27;, &#x27;sysmon_sha256&#x27;: &#x27;b77c0b98fc1badcc362d2a11df45f55361d54dc1b73b38e77d29 … (70 more characters)</td></tr>
+<tr><td><span class="nowrap">2026-12-27T21:23:57.562Z</span></td><td>snapshot_restored_after</td><td>snapshot=win10-lite-v1, seconds=0.1, vm=sbx, state=poweroff, current_snapshot=win10-lite-v1, current_snapshot_uuid=434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce, memory_mb=2048, cpus=1, networks=none, hypervisor=KVM (QEMU 10.2.1), base_windows_build=19045.6456, base_variant=Ankh Tech Windows 10 Pro 22H2 &quot;Pro Lite&quot; (unofficial image), base_defender=service Running, real-time protection off, base_sealed_at=2026-12-27T20:56:58Z, base_tools={&#x27;python&#x27;: &#x27;3.12.10&#x27;, &#x27;psutil&#x27;: &#x27;7.2.2&#x27;, &#x27;pywin32&#x27;: &#x27;312&#x27;, &#x27;requests&#x27;: &#x27;2.34.2&#x27;, &#x27;sysmon&#x27;: &#x27;15.31.0.0&#x27;, &#x27;sysmon_sha256&#x27;: &#x27;b77c0b98fc1badcc36 … (104 more characters)</td></tr></table></div>
+<p>Listing hash of the test folder before the run: <code>bfecb83ce95aa8fe3a0f3ad643c69f11d9514d088935b35f666695f430fb17c5</code></p>
+<p>Compared with analysis 33: <b>identical</b> (<code>bfecb83ce95aa8fe3a0f3ad643c69f11d9514d088935b35f666695f430fb17c5</code>)</p></section>
+<p class="soft">Built from 395 stored events.</p>
+</main></body></html>

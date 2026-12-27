@@ -1,0 +1,38 @@
+PASS  Windows can write to the serial port
+PASS  Nothing was lost on the way (0 missing, 0 unreadable; 121 KB per second)
+PASS  Sysmon 15.31.0.0 installs and runs
+PASS  Sysmon records new processes
+PASS  Renames show the old and the new name
+PASS  Renames show which process did them
+
+[windows]
+  name: Microsoft Windows 10 Pro
+  build: 10.0.19045.0
+  revision: 6456
+  powershell: 5.1.19041.6456
+  ports: COM1
+  memory_mb: 2047
+  free_mb: 722
+  defender: Running
+  defender_command: True
+[serial_speed]
+  lines: 256
+  seconds: 1.06
+[sysmon_install]
+  version: 15.31.0.0
+  signature: Valid
+  exit_code: 0
+  service: Running
+  output: D:\sysmon-config.xml', hash='SHA256=27184603CBF60AA5145C8740DEEE9A1B8959C767CD093CB525093C77D3337E63'  2026-12-27T20:20:03.683113Z  INFO starting driver 'SysmonDrv'...  2026-12-27T20:20:03.683283Z  INFO configured filter parameters for 'SysmonDrv' (altitude 385201, instance 'Sysmon Instance')  2026-12-27T20:20:03.688952Z  INFO driver 'SysmonDrv' started  2026-12-27T20:20:03.701267Z  INFO starting service 'Sysmon64'  2026-12-27T20:20:04.764483Z  INFO service 'Sysmon64' started successfully  Sysmon service installed and started successfully.    Service name: Sysmon64    Driver name:  SysmonDrv  
+[rename]
+  files: 10
+  old_and_new_name: 10
+  with_the_right_process: 10
+  example: doc1.txt>doc1.locked
+[sysmon_events]
+  process_start: 3
+  process_end: 4
+  file_create: 14
+  saw_the_renaming_process: True
+[done]
+  lines: 261

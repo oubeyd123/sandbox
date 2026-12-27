@@ -1,0 +1,1316 @@
+{
+ "analysis": {
+  "id": 35,
+  "file_name": "24_harmless_wait.exe",
+  "sha256": "5c24eaa57e1ebfa73e5f400a0a3e906c77a66fb1063312e51783fce8983a5164",
+  "size": 5120,
+  "status": "ended",
+  "timeout_s": 60,
+  "test_folder": "C:\\TestData",
+  "created_at": "2026-12-27T21:24:13.749Z",
+  "started_at": "2026-12-27T21:24:49.872Z",
+  "ended_at": "2026-12-27T21:25:28.613Z",
+  "end_reason": "finished",
+  "error": null,
+  "as_admin": false,
+  "fake_net": false,
+  "vm": "kvm",
+  "no_network": true
+ },
+ "verdict": "clean",
+ "reasons": [
+  "The sample's tree has 2 process(es): 24_harmless_wait.exe (PID 4048), conhost.exe (PID 4056).",
+  "No high or medium rule matched any process of the sample's tree.",
+  "Information only, not counted: changes in the test folder by the sample (#20010 (watcher), #20011 (watcher)).",
+  "Not attributed to the sample: 20 file(s) renamed in the test folder by powershell.exe (PID 3980), a process outside the sample's tree. Relationship: Unrelated (no parent link, launch or injection connects it to the sample's tree). Chain: powershell.exe PID 3980 (start #19884, Unrelated) ← child of updatehelper.exe PID 2428 (start #19679, Unrelated) ← child of svchost.exe PID 976 (start #19658, Unrelated) ← child of services.exe PID 576 (start #19648, Unrelated) ← child of wininit.exe PID 484 (start #19645, Unrelated). Evidence #20222, #20223, #20224, #20226, #20228, #20230, #20232, #20234.",
+  "These changes are evidence against those processes, not against the sample, so they do not change its verdict.",
+  "1 change(s) in the test folder could not be tied to any process; they are listed but not counted.",
+  "COMPLETE: every process of the sample's tree ended after 20.6 s, before the time limit.",
+  "This VM has no network. A program that needs one may have stopped early; a lookup or connection that failed is normal here and does not change the verdict."
+ ],
+ "collection_gaps": [],
+ "stated_limits": [
+  "The Windows image is unofficial: the Ankh Tech build of Windows 10 Pro 22H2, 19045.6456. It was not checked against Microsoft's own and may behave differently.",
+  "This VM has no network, so whatever a program does online was not seen.",
+  "Sysmon reports the parent that a new process declares. A program that fakes its parent is not detected, so its child can appear outside the sample's tree."
+ ],
+ "versions": {
+  "tool": "1.5.0",
+  "rules": "2026.12.27",
+  "agent": "1.5.0",
+  "windows": "10.0.19045",
+  "computer": "DESKTOP-PUAM2CJ",
+  "vm": "sbx",
+  "hypervisor": "KVM (QEMU 10.2.1)",
+  "base_image": "win10-lite-v1",
+  "base_sha256": "434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce",
+  "snapshot_id": null,
+  "base_windows_build": "19045.6456",
+  "base_variant": "Ankh Tech Windows 10 Pro 22H2 \"Pro Lite\" (unofficial image)",
+  "base_defender": "service Running, real-time protection off",
+  "base_sealed_at": "2026-12-27T20:56:58Z",
+  "base_tools": {
+   "python": "3.12.10",
+   "psutil": "7.2.2",
+   "pywin32": "312",
+   "requests": "2.34.2",
+   "sysmon": "15.31.0.0",
+   "sysmon_sha256": "b77c0b98fc1badcc362d2a11df45f55361d54dc1b73b38e77d29a9bf1dea9b5a",
+   "sysmon_service": "SvcHelper64",
+   "dotnet": "4.8.09037"
+  }
+ },
+ "story": {
+  "headline": "This program ran, and nothing harmful was seen.",
+  "advice": "That is a good sign, not a guarantee: it covers this run only.",
+  "areas": [
+   {
+    "id": "files",
+    "label": "Files",
+    "severity": "info",
+    "text": "Changed a few files"
+   },
+   {
+    "id": "startup",
+    "label": "Starts by itself",
+    "severity": null,
+    "text": "Nothing seen"
+   },
+   {
+    "id": "safety",
+    "label": "Windows safety",
+    "severity": null,
+    "text": "Nothing seen"
+   },
+   {
+    "id": "secrets",
+    "label": "Passwords and accounts",
+    "severity": null,
+    "text": "Nothing seen"
+   },
+   {
+    "id": "internet",
+    "label": "Internet",
+    "severity": null,
+    "text": "Nothing seen"
+   },
+   {
+    "id": "hiding",
+    "label": "Hiding and spreading",
+    "severity": null,
+    "text": "Nothing seen"
+   }
+  ],
+  "steps": [
+   {
+    "rule": "folder_changes",
+    "area": "files",
+    "severity": "info",
+    "title": "Changed a few files",
+    "why": "Normal programs do this too.",
+    "after_s": 0.6,
+    "by": [],
+    "pids": [],
+    "examples": [
+     {
+      "id": 20010,
+      "text": "Attente.txt (new)"
+     },
+     {
+      "id": 20011,
+      "text": "Attente.txt (changed)"
+     }
+    ],
+    "count": 2,
+    "files": null
+   }
+  ],
+  "limits": [
+   "This VM has no network, so a program that needs the internet may have stopped early."
+  ],
+  "together": null,
+  "started": true,
+  "ended": {
+   "by_itself": true,
+   "after_s": 20.6
+  }
+ },
+ "run": {
+  "end_reason": "finished",
+  "elapsed_s": 20.6,
+  "time_limit_s": 60,
+  "running_at_end": [],
+  "root_exit_code": 0,
+  "events_missing": false,
+  "monitoring_problems": [],
+  "rights": "normal user"
+ },
+ "findings": [
+  {
+   "rule": "folder_changes",
+   "title": "Changes in the test folder",
+   "severity": "info",
+   "mitre": null,
+   "why": "Created, changed, renamed or deleted a few files of the test folder.",
+   "event_ids": [
+    20010,
+    20011
+   ],
+   "evidence": [
+    {
+     "event_id": 20010,
+     "actor": {
+      "name": "24_harmless_wait.exe",
+      "pid": 4048,
+      "guid": "{236e484c-822c-6b31-4700-000000000100}",
+      "start_event": 20009,
+      "relationship": "Sample",
+      "why": "the agent started it",
+      "link_event": null
+     }
+    },
+    {
+     "event_id": 20011,
+     "actor": {
+      "name": "24_harmless_wait.exe",
+      "pid": 4048,
+      "guid": "{236e484c-822c-6b31-4700-000000000100}",
+      "start_event": 20009,
+      "relationship": "Sample",
+      "why": "the agent started it",
+      "link_event": null
+     }
+    }
+   ],
+   "actors": [
+    {
+     "name": "24_harmless_wait.exe",
+     "pid": 4048,
+     "guid": "{236e484c-822c-6b31-4700-000000000100}",
+     "start_event": 20009,
+     "relationship": "Sample",
+     "why": "the agent started it",
+     "link_event": null,
+     "chain": [
+      {
+       "name": "24_harmless_wait.exe",
+       "pid": 4048,
+       "guid": "{236e484c-822c-6b31-4700-000000000100}",
+       "start_event": 20009,
+       "relationship": "Sample",
+       "how": null
+      }
+     ]
+    }
+   ],
+   "pids": [],
+   "events": [
+    "#20010 (watcher)",
+    "#20011 (watcher)"
+   ],
+   "processes": []
+  }
+ ],
+ "process_tree": [
+  {
+   "relationship": "Sample",
+   "why": "the agent started it",
+   "link_event": null,
+   "chain": [
+    {
+     "name": "24_harmless_wait.exe",
+     "pid": 4048,
+     "guid": "{236e484c-822c-6b31-4700-000000000100}",
+     "start_event": 20009,
+     "relationship": "Sample",
+     "how": null
+    }
+   ],
+   "depth": 0,
+   "pid": 4048,
+   "ppid": 2428,
+   "name": "24_harmless_wait.exe",
+   "image": "C:\\Users\\Public\\Downloads\\24_harmless_wait.exe",
+   "command_line": "C:\\Users\\Public\\Downloads\\24_harmless_wait.exe",
+   "via": "sample",
+   "started": "2026-12-27T21:25:00.432Z",
+   "start_event": 20009,
+   "ended": "2026-12-27T21:25:21.031Z",
+   "end_event": 20625,
+   "guid": "{236e484c-822c-6b31-4700-000000000100}"
+  },
+  {
+   "relationship": "Descendant",
+   "why": "its chain of parents leads to the sample",
+   "link_event": null,
+   "chain": [
+    {
+     "name": "conhost.exe",
+     "pid": 4056,
+     "guid": "{236e484c-822c-6b31-4800-000000000100}",
+     "start_event": 20040,
+     "relationship": "Descendant",
+     "how": "child"
+    },
+    {
+     "name": "24_harmless_wait.exe",
+     "pid": 4048,
+     "guid": "{236e484c-822c-6b31-4700-000000000100}",
+     "start_event": 20009,
+     "relationship": "Sample",
+     "how": null
+    }
+   ],
+   "depth": 1,
+   "pid": 4056,
+   "ppid": 4048,
+   "name": "conhost.exe",
+   "image": "C:\\Windows\\System32\\conhost.exe",
+   "command_line": "\\??\\C:\\Windows\\system32\\conhost.exe 0xffffffff -ForceV1",
+   "via": "child",
+   "started": "2026-12-27T21:25:00.682Z",
+   "start_event": 20040,
+   "ended": "2026-12-27T21:25:21.047Z",
+   "end_event": 20627,
+   "guid": "{236e484c-822c-6b31-4800-000000000100}"
+  }
+ ],
+ "test_folder": {
+  "path": "C:\\TestData",
+  "files_before": 19,
+  "baseline_sha256": "bfecb83ce95aa8fe3a0f3ad643c69f11d9514d088935b35f666695f430fb17c5",
+  "changes": [
+   {
+    "event_id": 20010,
+    "ts": "2026-12-27T21:25:01.015Z",
+    "action": "added",
+    "path": "C:\\TestData\\Attente.txt",
+    "old_path": null,
+    "evidence_id": 20051,
+    "pid": 4048,
+    "image": "C:\\Users\\Public\\Downloads\\24_harmless_wait.exe",
+    "process": "{236e484c-822c-6b31-4700-000000000100}",
+    "attribution": "sample",
+    "actor": {
+     "name": "24_harmless_wait.exe",
+     "pid": 4048,
+     "guid": "{236e484c-822c-6b31-4700-000000000100}",
+     "start_event": 20009,
+     "relationship": "Sample",
+     "why": "the agent started it",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20011,
+    "ts": "2026-12-27T21:25:01.015Z",
+    "action": "modified",
+    "path": "C:\\TestData\\Attente.txt",
+    "old_path": null,
+    "evidence_id": 20051,
+    "pid": 4048,
+    "image": "C:\\Users\\Public\\Downloads\\24_harmless_wait.exe",
+    "process": "{236e484c-822c-6b31-4700-000000000100}",
+    "attribution": "sample",
+    "actor": {
+     "name": "24_harmless_wait.exe",
+     "pid": 4048,
+     "guid": "{236e484c-822c-6b31-4700-000000000100}",
+     "start_event": 20009,
+     "relationship": "Sample",
+     "why": "the agent started it",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20222,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Attente.txt.bak",
+    "old_path": "C:\\TestData\\Attente.txt",
+    "evidence_id": 20386,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20223,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Lisezmoi.txt.bak",
+    "old_path": "C:\\TestData\\Lisezmoi.txt",
+    "evidence_id": 20388,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20224,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Documents\\Contacts.csv.bak",
+    "old_path": "C:\\TestData\\Documents\\Contacts.csv",
+    "evidence_id": 20390,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20226,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Documents\\Mots_de_passe_FAUX.txt.bak",
+    "old_path": "C:\\TestData\\Documents\\Mots_de_passe_FAUX.txt",
+    "evidence_id": 20392,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20228,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Documents\\Notes_reunion_1.txt.bak",
+    "old_path": "C:\\TestData\\Documents\\Notes_reunion_1.txt",
+    "evidence_id": 20394,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20230,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Documents\\Notes_reunion_2.txt.bak",
+    "old_path": "C:\\TestData\\Documents\\Notes_reunion_2.txt",
+    "evidence_id": 20396,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20232,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Documents\\Notes_reunion_3.txt.bak",
+    "old_path": "C:\\TestData\\Documents\\Notes_reunion_3.txt",
+    "evidence_id": 20398,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20234,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Documents\\Notes_reunion_4.txt.bak",
+    "old_path": "C:\\TestData\\Documents\\Notes_reunion_4.txt",
+    "evidence_id": 20400,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20236,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Documents\\Notes_reunion_5.txt.bak",
+    "old_path": "C:\\TestData\\Documents\\Notes_reunion_5.txt",
+    "evidence_id": 20402,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20238,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Documents\\Notes_reunion_6.txt.bak",
+    "old_path": "C:\\TestData\\Documents\\Notes_reunion_6.txt",
+    "evidence_id": 20404,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20240,
+    "ts": "2026-12-27T21:25:06.181Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Factures\\Facture_2026_01.csv.bak",
+    "old_path": "C:\\TestData\\Factures\\Facture_2026_01.csv",
+    "evidence_id": 20406,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20242,
+    "ts": "2026-12-27T21:25:06.196Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Factures\\Facture_2026_02.csv.bak",
+    "old_path": "C:\\TestData\\Factures\\Facture_2026_02.csv",
+    "evidence_id": 20408,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20244,
+    "ts": "2026-12-27T21:25:06.196Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Factures\\Facture_2026_03.csv.bak",
+    "old_path": "C:\\TestData\\Factures\\Facture_2026_03.csv",
+    "evidence_id": 20410,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20246,
+    "ts": "2026-12-27T21:25:06.196Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Factures\\Facture_2026_04.csv.bak",
+    "old_path": "C:\\TestData\\Factures\\Facture_2026_04.csv",
+    "evidence_id": 20412,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20248,
+    "ts": "2026-12-27T21:25:06.196Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Factures\\Facture_2026_05.csv.bak",
+    "old_path": "C:\\TestData\\Factures\\Facture_2026_05.csv",
+    "evidence_id": 20414,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20250,
+    "ts": "2026-12-27T21:25:06.196Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Factures\\Facture_2026_06.csv.bak",
+    "old_path": "C:\\TestData\\Factures\\Facture_2026_06.csv",
+    "evidence_id": 20416,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20252,
+    "ts": "2026-12-27T21:25:06.228Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Photos\\photo_1.jpg.bak",
+    "old_path": "C:\\TestData\\Photos\\photo_1.jpg",
+    "evidence_id": 20418,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20254,
+    "ts": "2026-12-27T21:25:06.228Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Photos\\photo_2.jpg.bak",
+    "old_path": "C:\\TestData\\Photos\\photo_2.jpg",
+    "evidence_id": 20420,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20256,
+    "ts": "2026-12-27T21:25:06.228Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Photos\\photo_3.jpg.bak",
+    "old_path": "C:\\TestData\\Photos\\photo_3.jpg",
+    "evidence_id": 20422,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20258,
+    "ts": "2026-12-27T21:25:06.228Z",
+    "action": "modified",
+    "path": "C:\\TestData\\Photos\\photo_3.jpg.bak",
+    "old_path": null,
+    "evidence_id": null,
+    "pid": null,
+    "image": null,
+    "process": null,
+    "attribution": "unknown",
+    "actor": {
+     "name": null,
+     "pid": null,
+     "guid": null,
+     "start_event": null,
+     "relationship": "Unknown",
+     "why": "no recorded event names the process",
+     "link_event": null
+    }
+   },
+   {
+    "event_id": 20259,
+    "ts": "2026-12-27T21:25:06.228Z",
+    "action": "renamed",
+    "path": "C:\\TestData\\Photos\\photo_4.jpg.bak",
+    "old_path": "C:\\TestData\\Photos\\photo_4.jpg",
+    "evidence_id": 20424,
+    "pid": 3980,
+    "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "process": "{236e484c-822c-6b31-4500-000000000100}",
+    "attribution": "outside",
+    "actor": {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   }
+  ],
+  "counts_by_attribution": {
+   "sample": 2,
+   "outside": 20,
+   "unknown": 1
+  }
+ },
+ "outside_activity": [
+  {
+   "actor": {
+    "name": "powershell.exe",
+    "pid": 3980,
+    "guid": "{236e484c-822c-6b31-4500-000000000100}",
+    "start_event": 19884,
+    "relationship": "Unrelated",
+    "why": "no parent link, launch or injection connects it to the sample's tree",
+    "link_event": null
+   },
+   "chain": [
+    {
+     "name": "powershell.exe",
+     "pid": 3980,
+     "guid": "{236e484c-822c-6b31-4500-000000000100}",
+     "start_event": 19884,
+     "relationship": "Unrelated",
+     "how": "child"
+    },
+    {
+     "name": "updatehelper.exe",
+     "pid": 2428,
+     "guid": null,
+     "start_event": 19679,
+     "relationship": "Unrelated",
+     "how": "child"
+    },
+    {
+     "name": "svchost.exe",
+     "pid": 976,
+     "guid": null,
+     "start_event": 19658,
+     "relationship": "Unrelated",
+     "how": "child"
+    },
+    {
+     "name": "services.exe",
+     "pid": 576,
+     "guid": null,
+     "start_event": 19648,
+     "relationship": "Unrelated",
+     "how": "child"
+    },
+    {
+     "name": "wininit.exe",
+     "pid": 484,
+     "guid": null,
+     "start_event": 19645,
+     "relationship": "Unrelated",
+     "how": null
+    }
+   ],
+   "relationship": "Unrelated",
+   "pid": 3980,
+   "image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+   "action": "renamed",
+   "count": 20,
+   "event_ids": [
+    20222,
+    20223,
+    20224,
+    20226,
+    20228,
+    20230,
+    20232,
+    20234,
+    20236,
+    20238,
+    20240,
+    20242,
+    20244,
+    20246,
+    20248,
+    20250,
+    20252,
+    20254,
+    20256,
+    20259
+   ],
+   "parent_pid": 2428,
+   "link_to_sample": "none: no parent link, launch or injection connects it to the sample's tree"
+  }
+ ],
+ "network": {
+  "sample": [],
+  "others": [
+   {
+    "pid": 2792,
+    "image": "C:\\Windows\\System32\\smartscreen.exe",
+    "dns": 1,
+    "connections": 0,
+    "targets": [
+     "checkappexec.microsoft.com"
+    ],
+    "event_ids": [
+     20427
+    ],
+    "actor": {
+     "name": "smartscreen.exe",
+     "pid": 2792,
+     "guid": "{236e484c-8232-6b31-4900-000000000100}",
+     "start_event": 20280,
+     "relationship": "Unrelated",
+     "why": "no parent link, launch or injection connects it to the sample's tree",
+     "link_event": null
+    }
+   }
+  ],
+  "fake_internet": {
+   "requests": [],
+   "other_requests": {},
+   "dns_answered": 0
+  }
+ },
+ "reset_proof": {
+  "steps": [
+   {
+    "ts": "2026-12-27T21:24:13.751Z",
+    "step": "sample_received",
+    "detail": {
+     "file": "24_harmless_wait.exe",
+     "sha256": "5c24eaa57e1ebfa73e5f400a0a3e906c77a66fb1063312e51783fce8983a5164",
+     "size": 5120,
+     "rights": "normal user"
+    }
+   },
+   {
+    "ts": "2026-12-27T21:24:14.325Z",
+    "step": "sleep_blocked",
+    "detail": {
+     "problem": null
+    }
+   },
+   {
+    "ts": "2026-12-27T21:24:14.411Z",
+    "step": "vm_before_state",
+    "detail": {
+     "vm": "sbx",
+     "vm_uuid": null,
+     "state": "poweroff",
+     "current_snapshot": "win10-lite-v1",
+     "current_snapshot_uuid": "434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce",
+     "memory_mb": "2048",
+     "cpus": "1",
+     "networks": "none",
+     "hypervisor": "KVM (QEMU 10.2.1)",
+     "base_windows_build": "19045.6456",
+     "base_variant": "Ankh Tech Windows 10 Pro 22H2 \"Pro Lite\" (unofficial image)",
+     "base_defender": "service Running, real-time protection off",
+     "base_sealed_at": "2026-12-27T20:56:58Z",
+     "base_tools": {
+      "python": "3.12.10",
+      "psutil": "7.2.2",
+      "pywin32": "312",
+      "requests": "2.34.2",
+      "sysmon": "15.31.0.0",
+      "sysmon_sha256": "b77c0b98fc1badcc362d2a11df45f55361d54dc1b73b38e77d29a9bf1dea9b5a",
+      "sysmon_service": "SvcHelper64",
+      "dotnet": "4.8.09037"
+     }
+    }
+   },
+   {
+    "ts": "2026-12-27T21:24:14.533Z",
+    "step": "snapshot_restored_before",
+    "detail": {
+     "snapshot": "win10-lite-v1",
+     "seconds": 0.1,
+     "vm": "sbx",
+     "vm_uuid": null,
+     "state": "poweroff",
+     "current_snapshot": "win10-lite-v1",
+     "current_snapshot_uuid": "434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce",
+     "memory_mb": "2048",
+     "cpus": "1",
+     "networks": "none",
+     "hypervisor": "KVM (QEMU 10.2.1)",
+     "base_windows_build": "19045.6456",
+     "base_variant": "Ankh Tech Windows 10 Pro 22H2 \"Pro Lite\" (unofficial image)",
+     "base_defender": "service Running, real-time protection off",
+     "base_sealed_at": "2026-12-27T20:56:58Z",
+     "base_tools": {
+      "python": "3.12.10",
+      "psutil": "7.2.2",
+      "pywin32": "312",
+      "requests": "2.34.2",
+      "sysmon": "15.31.0.0",
+      "sysmon_sha256": "b77c0b98fc1badcc362d2a11df45f55361d54dc1b73b38e77d29a9bf1dea9b5a",
+      "sysmon_service": "SvcHelper64",
+      "dotnet": "4.8.09037"
+     }
+    }
+   },
+   {
+    "ts": "2026-12-27T21:24:14.690Z",
+    "step": "run_prepared",
+    "detail": {
+     "test_outside": true
+    }
+   },
+   {
+    "ts": "2026-12-27T21:24:15.515Z",
+    "step": "vm_started",
+    "detail": {
+     "headless": true
+    }
+   },
+   {
+    "ts": "2026-12-27T21:24:49.873Z",
+    "step": "agent_connected",
+    "detail": {
+     "computer": "DESKTOP-PUAM2CJ",
+     "windows": "10.0.19045",
+     "agent": "1.5.0"
+    }
+   },
+   {
+    "ts": "2026-12-27T21:25:01.944Z",
+    "step": "sample_started",
+    "detail": {
+     "pid": 4048,
+     "time_limit_s": 60,
+     "event_id": 19695
+    }
+   },
+   {
+    "ts": "2026-12-27T21:25:28.189Z",
+    "step": "collection_ended",
+    "detail": {
+     "reason": "finished",
+     "elapsed_s": 22.2,
+     "time_limit_s": 60,
+     "running_at_end": [],
+     "root_exit_code": 0,
+     "events_missing": false,
+     "monitoring_problems": []
+    }
+   },
+   {
+    "ts": "2026-12-27T21:25:28.594Z",
+    "step": "events_received",
+    "detail": {
+     "connected": true,
+     "lines": 1029,
+     "bad": 0,
+     "missing": 0,
+     "repeated": 0,
+     "extra_hellos": 0,
+     "events": 1028,
+     "bytes": 324122,
+     "limit_reached": false,
+     "cut_last_line": false,
+     "refused_connections": 0,
+     "evidence": "35.jsonl",
+     "sha256": "8778f3c3c5987eac2cb9125969a8f765c9439f740eed557b7d21157ebeeda757",
+     "error": null
+    }
+   },
+   {
+    "ts": "2026-12-27T21:25:28.677Z",
+    "step": "vm_after_state",
+    "detail": {
+     "vm": "sbx-35",
+     "vm_uuid": null,
+     "state": "poweroff",
+     "current_snapshot": "win10-lite-v1",
+     "current_snapshot_uuid": "434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce",
+     "memory_mb": "2048",
+     "cpus": "1",
+     "networks": "none",
+     "hypervisor": "KVM (QEMU 10.2.1)",
+     "base_windows_build": "19045.6456",
+     "base_variant": "Ankh Tech Windows 10 Pro 22H2 \"Pro Lite\" (unofficial image)",
+     "base_defender": "service Running, real-time protection off",
+     "base_sealed_at": "2026-12-27T20:56:58Z",
+     "base_tools": {
+      "python": "3.12.10",
+      "psutil": "7.2.2",
+      "pywin32": "312",
+      "requests": "2.34.2",
+      "sysmon": "15.31.0.0",
+      "sysmon_sha256": "b77c0b98fc1badcc362d2a11df45f55361d54dc1b73b38e77d29a9bf1dea9b5a",
+      "sysmon_service": "SvcHelper64",
+      "dotnet": "4.8.09037"
+     }
+    }
+   },
+   {
+    "ts": "2026-12-27T21:25:28.800Z",
+    "step": "snapshot_restored_after",
+    "detail": {
+     "snapshot": "win10-lite-v1",
+     "seconds": 0.1,
+     "vm": "sbx",
+     "vm_uuid": null,
+     "state": "poweroff",
+     "current_snapshot": "win10-lite-v1",
+     "current_snapshot_uuid": "434b291df424ec20d3fda4ac4c1afde5bd160369ab426126e72d7c977d0d32ce",
+     "memory_mb": "2048",
+     "cpus": "1",
+     "networks": "none",
+     "hypervisor": "KVM (QEMU 10.2.1)",
+     "base_windows_build": "19045.6456",
+     "base_variant": "Ankh Tech Windows 10 Pro 22H2 \"Pro Lite\" (unofficial image)",
+     "base_defender": "service Running, real-time protection off",
+     "base_sealed_at": "2026-12-27T20:56:58Z",
+     "base_tools": {
+      "python": "3.12.10",
+      "psutil": "7.2.2",
+      "pywin32": "312",
+      "requests": "2.34.2",
+      "sysmon": "15.31.0.0",
+      "sysmon_sha256": "b77c0b98fc1badcc362d2a11df45f55361d54dc1b73b38e77d29a9bf1dea9b5a",
+      "sysmon_service": "SvcHelper64",
+      "dotnet": "4.8.09037"
+     }
+    }
+   }
+  ],
+  "previous_analysis": 34,
+  "previous_baseline_sha256": "bfecb83ce95aa8fe3a0f3ad643c69f11d9514d088935b35f666695f430fb17c5",
+  "same_folder_as_previous": true
+ },
+ "timeline": [
+  {
+   "ref": "#19695 (agent)",
+   "id": 19695,
+   "ts": "2026-12-27T21:25:00.428Z",
+   "kind": "sample_start",
+   "pid": 4048,
+   "process": "24_harmless_wait.exe",
+   "what": "agent started the sample C:\\Users\\Public\\Downloads\\24_harmless_wait.exe as PID 4048 in C:\\TestData",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20009 (Sysmon 53815)",
+   "id": 20009,
+   "ts": "2026-12-27T21:25:00.432Z",
+   "kind": "process_start",
+   "pid": 4048,
+   "process": "24_harmless_wait.exe",
+   "what": "started 24_harmless_wait.exe (PID 4048, parent PID 2428): C:\\Users\\Public\\Downloads\\24_harmless_wait.exe",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20040 (Sysmon 53843)",
+   "id": 20040,
+   "ts": "2026-12-27T21:25:00.682Z",
+   "kind": "process_start",
+   "pid": 4056,
+   "process": "conhost.exe",
+   "what": "started conhost.exe (PID 4056, parent PID 4048): \\??\\C:\\Windows\\system32\\conhost.exe 0xffffffff -ForceV1",
+   "actor": {
+    "name": "conhost.exe",
+    "pid": 4056,
+    "guid": "{236e484c-822c-6b31-4800-000000000100}",
+    "start_event": 20040,
+    "relationship": "Descendant",
+    "why": "its chain of parents leads to the sample",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20010 (watcher)",
+   "id": 20010,
+   "ts": "2026-12-27T21:25:01.015Z",
+   "kind": "fs_change",
+   "pid": null,
+   "process": "",
+   "what": "added C:\\TestData\\Attente.txt",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20011 (watcher)",
+   "id": 20011,
+   "ts": "2026-12-27T21:25:01.015Z",
+   "kind": "fs_change",
+   "pid": null,
+   "process": "",
+   "what": "modified C:\\TestData\\Attente.txt",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20051 (Sysmon 53854)",
+   "id": 20051,
+   "ts": "2026-12-27T21:25:01.015Z",
+   "kind": "file_create",
+   "pid": 4048,
+   "process": "24_harmless_wait.exe",
+   "what": "created C:\\TestData\\Attente.txt",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20078 (Security 1825)",
+   "id": 20078,
+   "ts": "2026-12-27T21:25:01.029Z",
+   "kind": "file_access",
+   "pid": 4048,
+   "process": "24_harmless_wait.exe",
+   "what": "write,append access to C:\\TestData\\Attente.txt",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20624 (Sysmon 54326)",
+   "id": 20624,
+   "ts": "2026-12-27T21:25:21.031Z",
+   "kind": "file_create",
+   "pid": 4048,
+   "process": "24_harmless_wait.exe",
+   "what": "created C:\\Users\\djejadjeja\\AppData\\Local\\Microsoft\\CLR_v4.0\\UsageLogs\\24_harmless_wait.exe.log",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20625 (Sysmon 54327)",
+   "id": 20625,
+   "ts": "2026-12-27T21:25:21.031Z",
+   "kind": "process_end",
+   "pid": 4048,
+   "process": "24_harmless_wait.exe",
+   "what": "24_harmless_wait.exe (PID 4048) ended",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20626 (Sysmon 54328)",
+   "id": 20626,
+   "ts": "2026-12-27T21:25:21.031Z",
+   "kind": "reg_value",
+   "pid": 4048,
+   "process": "24_harmless_wait.exe",
+   "what": "SetValue HKLM\\System\\CurrentControlSet\\Services\\bam\\State\\UserSettings\\S-1-5-21-1549758605-3879376642-1728113190-1001\\\\Device\\HarddiskVolume2\\Users\\Public\\Downloads\\24_harmless_wait.exe = Binary Data",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20627 (Sysmon 54329)",
+   "id": 20627,
+   "ts": "2026-12-27T21:25:21.047Z",
+   "kind": "process_end",
+   "pid": 4056,
+   "process": "conhost.exe",
+   "what": "conhost.exe (PID 4056) ended",
+   "actor": {
+    "name": "conhost.exe",
+    "pid": 4056,
+    "guid": "{236e484c-822c-6b31-4800-000000000100}",
+    "start_event": 20040,
+    "relationship": "Descendant",
+    "why": "its chain of parents leads to the sample",
+    "link_event": null
+   }
+  },
+  {
+   "ref": "#20622 (agent)",
+   "id": 20622,
+   "ts": "2026-12-27T21:25:22.021Z",
+   "kind": "sample_exit",
+   "pid": 4048,
+   "process": "",
+   "what": "sample PID 4048 exited with code 0",
+   "actor": {
+    "name": "24_harmless_wait.exe",
+    "pid": 4048,
+    "guid": "{236e484c-822c-6b31-4700-000000000100}",
+    "start_event": 20009,
+    "relationship": "Sample",
+    "why": "the agent started it",
+    "link_event": null
+   }
+  }
+ ],
+ "event_count": 1028
+}
