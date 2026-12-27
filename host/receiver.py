@@ -205,8 +205,11 @@ class Receiver:
                     self.error = self.error or str(error)
 
     def _accept(self):
-        while not self._stopping.is_set():
-            if not select.select([self._server], [], [], 0.2)[0]:
+        while True:
+            ending = self._stopping.is_set()  # asked first: a VM that connected just before still gets read
+            if not select.select([self._server], [], [], 0 if ending else 0.2)[0]:
+                if ending:
+                    return None
                 continue
             link, _ = self._server.accept()
             _, uid, _ = struct.unpack("3i", link.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
@@ -217,7 +220,6 @@ class Receiver:
             self.strangers += 1
             if self.strangers == 1:
                 self.db.log_step(self.analysis_id, "connection_refused", uid=uid)
-        return None
 
     def _read(self, link):
         link.setblocking(False)
