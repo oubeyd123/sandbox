@@ -20,6 +20,7 @@ $virtual = Get-ChildItem HKLM:\SYSTEM\CurrentControlSet\Enum\PCI -ErrorAction Si
     Where-Object PSChildName -match '^VEN_(80EE|1AF4|1B36|1234)&'
 if (-not $virtual) { throw 'This is not the lab VM (no VirtualBox or KVM hardware). Run this script only inside the lab VM.' }
 if (-not $computer.UserName) { throw 'Nobody is logged in on the VM screen.' }
+$Serial = (Get-Content "$PSScriptRoot\agent\config.json" -Raw | ConvertFrom-Json).channel -eq 'serial'
 if (-not (Test-Path $Pythonw)) { throw 'Python is missing. Run setup.ps1 first.' }
 
 Write-Host '[1/3] Copy the agent'
@@ -44,28 +45,43 @@ Get-ChildItem $Target -File | ForEach-Object { $_.IsReadOnly = $false }  # files
 Get-Content (Join-Path $Target 'agent.py') -TotalCount 1 | Out-Null  # stops here if the files cannot be read
 
 Write-Host '[2/3] Start it at logon'
+# Priority 4 is normal. The default, 7, is below normal: a busy sample would then slow the agent down.
 $user = $computer.UserName
 Register-ScheduledTask $Task -Force `
     -Action (New-ScheduledTaskAction -Execute $Python -Argument "$Target\agent.py" -WorkingDirectory $Target) `
     -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $user) `
     -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest) `
     -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-        -ExecutionTimeLimit ([TimeSpan]::Zero)) | Out-Null
+        -Priority 4 -ExecutionTimeLimit ([TimeSpan]::Zero)) | Out-Null
 
-Write-Host '[3/3] Check: the agent reaches the host'
 $log = Join-Path $Target 'agent.log'
 Remove-Item $log -ErrorAction SilentlyContinue
+if ($Serial) {
+    Write-Host '[3/3] Check: the agent opens COM1 and stays running'
+    $pattern = 'COM1 is open'
+} else {
+    Write-Host '[3/3] Check: the agent reaches the host'
+    $pattern = 'Host accepted the hello'
+}
 Start-ScheduledTask $Task
-for ($i = 0; $i -lt 60; $i++) {
+$passed = $false
+for ($i = 0; $i -lt 90 -and -not $passed; $i++) {
     Start-Sleep 1
-    if ((Test-Path $log) -and (Select-String $log -Pattern 'Host accepted the hello' -Quiet)) {
-        Write-Host 'PASSED: the agent is installed and the host accepted its hello.' -ForegroundColor Green
-        exit
+    $passed = (Test-Path $log) -and (Select-String -LiteralPath $log -Pattern $pattern -Quiet)
+}
+if ($passed) {
+    Start-Sleep 8
+    if (Get-Process UpdateHelper -ErrorAction SilentlyContinue) {
+        Write-Host "PASSED: the agent is installed and running ($pattern)." -ForegroundColor Green
+        return
     }
 }
 if (-not (Test-Path $log)) {
     $code = '0x{0:X}' -f (Get-ScheduledTaskInfo $Task).LastTaskResult
-    throw "The agent did not start: it wrote no log (task result $code). This is not a network problem."
+    throw "The agent did not start: it wrote no log (task result $code). This is not a connection problem."
 }
-Get-Content $log -Tail 5
-throw 'The host did not accept a hello within 60 s. Is main.py (or analyze.py) running on the PC?'
+$tail = (Get-Content $log -Tail 8) -join "`r`n"
+Write-Host $tail
+if ($passed) { throw "The agent started and then stopped. The end of its log: $tail" }
+if ($Serial) { throw "The agent did not open COM1 within 90 s. Is another program using it? The end of its log: $tail" }
+throw 'The host did not accept a hello within 90 s. Is main.py (or analyze.py) running on the PC?'

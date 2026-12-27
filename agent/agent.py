@@ -1,11 +1,13 @@
 """Guest agent: tells the host the VM is up, then streams Sysmon events and CPU/RAM.
 
-If the host answers the hello with a task, the agent also downloads the sample, records the
-test folder as it was, watches it, and runs the sample.
+If there is a task, the agent also fetches the sample, records the test folder as it was, watches
+it, and runs the sample. config.json chooses the way to the host:
+  "channel": "serial"  the task is on a disc, events leave through COM1 (KVM, no network card)
+  "channel": "http"    everything goes over the host-only network (VirtualBox)
 
 Started at logon by the scheduled task that install-agent.ps1 creates.
 Reads config.json and writes agent.log, both in its own folder.
-If the host restarts or goes away, it says hello again and starts a new session.
+Over HTTP, if the host restarts or goes away, it says hello again and starts a new session.
 """
 
 import hashlib
@@ -13,6 +15,7 @@ import json
 import logging
 import os
 import platform
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +23,7 @@ from pathlib import Path
 import psutil
 import requests
 
+import channel
 import collector
 import sysmon
 
@@ -160,40 +164,90 @@ def read_log(last_record, **options):
             return events, last_record, True
 
 
-def stream(session, host_url, analysis_id, task=None):
-    url = f"{host_url}/agent/tasks/{analysis_id}/events"
+class LogReader:
+    """New events of one Windows log. A log that cannot be read is reported once, not fatal."""
+
+    def __init__(self, log, **options):
+        self.log, self.options, self.problems, self.last = log, {"log": log, **options}, [], None
+        self.failed = False
+        self.start()
+
+    def start(self):
+        try:
+            self.last = sysmon.newest_record_id(self.log)
+        except Exception as error:
+            self.fail(error)
+
+    def fail(self, error):
+        if not self.failed:
+            logging.error("The log %s cannot be read: %s", self.log, error)
+            self.problems.append(collector.event("sensor_status", what="events_lost", log=self.log,
+                                                 error=f"{type(error).__name__}: {error}"[:2000]))
+        self.failed = True
+
+    def __call__(self):
+        """Return (events, behind)."""
+        events, behind = [], False
+        if self.last is None:
+            self.start()
+        if self.last is not None:
+            try:
+                events, self.last, behind = read_log(self.last, **self.options)
+                self.failed = False
+            except Exception as error:
+                self.fail(error)
+        problems, self.problems = self.problems, []
+        return problems + events, behind
+
+
+def error_event(error):
+    return collector.event("sample_error", error=f"{type(error).__name__}: {error}"[:2000])
+
+
+def observe(task, prepare, deliver, before_launch=None):
+    """Run the task and hand everything seen to deliver(pending), once a second, for ever.
+
+    prepare() returns (events, watcher, sample path). deliver removes what it took from the list.
+    The sample is launched once, here, before the loop.
+    """
     pending = []
     sensors = SensorCheck()
     mouse = collector.Mouse()
     psutil.cpu_percent(interval=None)  # the first reading is meaningless
-    failing_since = None
-    watcher = process = audit = None
+    watcher = process = outside = None
     path = None
     if task:
-        audit = collector.audit_reader(task["test_folder"])
         try:
-            pending, watcher, path = prepare_task(session, host_url, analysis_id, task)
+            pending, watcher, path = prepare()
+            if task.get("test_outside"):
+                outside = collector.OutsideHelper(task["test_folder"], FOLDER / "outside.go")
         except Exception as error:  # reported to the host, which ends the analysis
             logging.exception("Could not start the task")
-            pending.append(collector.event("sample_error", error=f"{type(error).__name__}: {error}"[:2000]))
+            pending.append(error_event(error))
+            path = None
     # Read from here on: what Windows did while the sample was being prepared is only noise.
-    last_record = sysmon.newest_record_id()
-    last_audit = sysmon.newest_record_id(collector.SECURITY) if audit else 0
+    # Sysmon is used only through this reader and SensorCheck, so another source can replace it.
+    logs = [LogReader(sysmon.LOG)]
+    if task:
+        logs.append(LogReader(collector.SECURITY, converter=collector.audit_reader(task["test_folder"]),
+                              event_ids=[4663, 1102]))
     pending += running_processes()
     if path:
         try:
+            if before_launch:
+                before_launch()
             start, process = launch_sample(path, task)
             pending.append(start)
+            if outside:
+                outside.sample_started()
         except Exception as error:
             logging.exception("Could not start the sample")
-            pending.append(collector.event("sample_error", error=f"{type(error).__name__}: {error}"[:2000]))
+            pending.append(error_event(error))
     while True:
         started = time.monotonic()
-        new, last_record, behind = read_log(last_record)
-        pending += new
-        if audit:
-            new, last_audit, more = read_log(last_audit, log=collector.SECURITY, converter=audit,
-                                             event_ids=[4663, 1102])
+        behind = False
+        for log in logs:
+            new, more = log()
             pending += new
             behind = behind or more
         if watcher:
@@ -201,11 +255,26 @@ def stream(session, host_url, analysis_id, task=None):
         pending += sensors()
         if process:
             mouse()  # many samples wait for signs of a user before doing anything
+        if outside:
+            outside()
         if process and process.poll() is not None:
             pending.append(collector.event("sample_exit", process.pid, exit_code=process.returncode))
             process = None
         pending.append(metrics(behind))
-        del pending[:-MAX_PENDING]
+        deliver(pending)
+        time.sleep(max(0.0, 1 - (time.monotonic() - started)))
+
+
+def stream(session, host_url, analysis_id, task=None):
+    """One session over HTTP. Ends with SessionGone."""
+    url = f"{host_url}/agent/tasks/{analysis_id}/events"
+    failing_since = None
+
+    def deliver(pending):
+        nonlocal failing_since
+        if len(pending) > MAX_PENDING:
+            lost = len(pending) - MAX_PENDING
+            pending[:lost] = [collector.event("sensor_status", what="events_lost", count=lost)]
         try:
             send(session, url, pending)
             failing_since = None
@@ -214,7 +283,84 @@ def stream(session, host_url, analysis_id, task=None):
             if time.monotonic() - failing_since > 30:
                 logging.warning("Host unreachable for 30 s: %s", error)
                 raise SessionGone() from error
-        time.sleep(max(0.0, 1 - (time.monotonic() - started)))
+
+    observe(task, lambda: prepare_task(session, host_url, analysis_id, task), deliver)
+
+
+def prepare_job(drive, job):
+    """Like prepare_task, with the sample from the job disc."""
+    channel.check_job(job)
+    folder = job["test_folder"]
+    content = channel.read_sample(drive, job)
+    collector.prepare_folder(folder)
+    events = collector.baseline(folder)
+    watcher = collector.FolderWatcher(folder)
+    watcher.start()
+    return events, watcher, collector.save_sample(content, job["sample_name"], SAMPLES)
+
+
+def with_heartbeat(sender, work):
+    """Do work() while a heartbeat goes out every second: preparing can take a minute."""
+    done = threading.Event()
+
+    def beat():
+        while not done.wait(1):
+            sender.put([metrics(True)])
+
+    threading.Thread(target=beat, daemon=True).start()
+    try:
+        return work()
+    finally:
+        done.set()
+
+
+def run_serial():
+    """One run over COM1: the job disc in, events out, until the power goes off. Never returns."""
+    port = channel.open_port()  # first: from now on no other program can write to the host
+    drive = channel.wait_for_disc()
+    job, problem = None, None
+    if drive:
+        try:
+            job = channel.read_job(drive)
+        except Exception as error:
+            logging.exception("The job disc cannot be read")
+            job, problem = {}, error
+    run = channel.run_of(job or {})
+    logging.info("Job disc %s, run %s", drive or "not found, sending heartbeats only", run or "-")
+    sender = channel.Sender(port, run, platform.node(), platform.version())
+    sender.start()
+
+    def deliver(pending):
+        sender.put(pending)
+        pending.clear()
+
+    try:
+        task, launched = None, FOLDER / f"launched-{run}"
+        if problem:
+            sender.put([error_event(problem)])
+        elif job is not None and run and launched.exists():
+            # The agent was started a second time in the same run. The sample must not run twice.
+            logging.error("The sample of run %s was already started; it is not started again", run)
+            sender.put([collector.event("sensor_status", what="events_lost", reason="the agent was restarted")])
+        elif job is not None:
+            task = job
+        if job is None:
+            while True:
+                sender.put([metrics()])
+                time.sleep(1)
+        if task is not None:
+            # A bad job is reported by prepare_job; what observe reads itself must exist.
+            task = {**task, "test_folder": str(task.get("test_folder") or "")}
+        observe(task, lambda: with_heartbeat(sender, lambda: prepare_job(drive, job)), deliver,
+                before_launch=lambda: launched.open("x").close())
+    except Exception as error:
+        logging.exception("Collecting stopped")
+        sender.put([collector.event("sensor_status", what="events_lost",
+                                    reason=f"the agent failed: {type(error).__name__}: {error}"[:2000])])
+    # Keep the port: if the agent ended here, the sample could open it and write its own events.
+    while True:
+        sender.put([metrics(True)])
+        time.sleep(1)
 
 
 def main():
@@ -228,6 +374,8 @@ def main():
     global SYSMON_SERVICE
     config = json.loads((FOLDER / "config.json").read_text(encoding="utf-8-sig"))
     SYSMON_SERVICE = config.get("sysmon_service") or SYSMON_SERVICE
+    if config.get("channel", "http") == "serial":
+        run_serial()
     session = requests.Session()
     session.trust_env = False  # ignore proxy settings, which a sample could change
     session.headers["X-Agent-Token"] = config["token"]
