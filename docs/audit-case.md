@@ -47,9 +47,10 @@ Without such a link, the right conclusion is the one above. A report that blames
 - At that moment it records the processes of the tree **that have no "process ended" event yet**.
 - If any are left, the report says so in four places:
   - next to the verdict: "observation incomplete (time limit reached)"
-  - in the reasons: "INCOMPLETE: the time limit of N s ended the observation before the program ended (still running: challenge.exe (PID 100), …). Behaviour after that was not observed, so the verdict covers the observed period only."
+  - in the reasons: "INCOMPLETE: the time limit of N s ended the observation before the program ended (still running: challenge.exe (PID 100), …). Behaviour after that was not observed, so the verdict covers the observed period only and cannot be "no threat detected"."
   - in the process tree: "STILL RUNNING at the end" for each such process
   - in `report.json`: `"end_reason": "timeout"` and `run.running_at_end` (PID, name, the event ID of its start)
+- The verdict is then "inconclusive" unless a rule matched: what was found still counts. The same holds when the user stops the scan (`stopped`), the limit for the whole run passes (`run_limit`), the VM switches off (`vm_stopped`) or this PC sleeps or crashes (`host_error`).
 - If the program ended in time, the report says "COMPLETE" and gives the duration and the exit code.
 
 **Criterion:** an event observed in the VM is not necessarily attributable to the sample. The tool enforces it by construction: the verdict reads only events whose process is in the sample's tree.

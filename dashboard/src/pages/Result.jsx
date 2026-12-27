@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fileSize, useApi } from "../api.js";
+import { ACTIVE, fileSize, useApi } from "../api.js";
 import FileAction from "../components/FileAction.jsx";
 import Icon from "../components/Icon.jsx";
 import ProcessGraph from "../components/ProcessGraph.jsx";
@@ -229,7 +229,7 @@ export default function Result({ id }) {
   const { data: report, error } = useApi(`/api/analyses/${id}/report`);
   const [tab, setTab] = useState("summary");
   const a = report?.analysis;
-  const active = a && ["preparing", "waiting", "running"].includes(a.status);
+  const active = a && ACTIVE.includes(a.status);
   useEffect(() => {
     if (active) location.replace(`#/scan/${id}`);
   }, [active, id]);

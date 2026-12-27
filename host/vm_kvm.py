@@ -19,6 +19,7 @@ from vm import VMError
 LABEL = "KVM"
 OFF = "poweroff"  # virsh says "shut off"; one word for both hypervisors
 SETUP = "sudo host/kvm/fennec-kvm.sh"
+RUN_LIMIT = 420  # seconds from the VM's start until it is switched off, whatever it is doing
 
 
 def unavailable():
@@ -55,6 +56,10 @@ def _xml(*args):
 def state():
     current = _virsh("domstate", config.KVM_NAME).strip()
     return OFF if current in ("shut off", "crashed") else current
+
+
+def is_off():
+    return state() == OFF
 
 
 def snapshots():
@@ -108,9 +113,8 @@ def readiness(snapshot=config.SNAPSHOT):
     if snapshot not in snapshots():
         return {"ready": False, "state": state(), "problems": [
             f"The clean snapshot {snapshot} does not exist yet. Shut the VM down and run {SETUP} finish."]}
-    problems, ready = [], True
+    problems = []  # any of them blocks a scan: a sample must never run in a VM that is not isolated
     if not re.search(r"^Active:\s+yes", _virsh("net-info", config.KVM_NETWORK), re.MULTILINE):
-        ready = False
         problems.append(f"The VM's network is off. Run {SETUP} network, then restart Fennec.")
     if _xml("net-dumpxml", config.KVM_NETWORK).find("forward") is not None:
         problems.append("The VM's network is connected to the internet: samples could reach it.")
@@ -119,7 +123,7 @@ def readiness(snapshot=config.SNAPSHOT):
     devices = domain.find("devices") if domain is not None else None
     if devices is None:
         problems.append("The snapshot does not say how the VM was set up, so its isolation could not be checked.")
-        return {"ready": ready, "state": state(), "problems": problems}
+        return {"ready": False, "state": state(), "problems": problems}
     for number, card in enumerate(devices.findall("interface"), 1):
         source = card.find("source")
         if card.get("type") != "network" or source is None or source.get("network") != config.KVM_NETWORK:
@@ -134,7 +138,7 @@ def readiness(snapshot=config.SNAPSHOT):
         problems.append("A folder of this PC is shared with the VM in the clean snapshot.")
     if any(c.get("type") == "spicevmc" for c in devices.findall("channel")):
         problems.append("The shared clipboard is on in the clean snapshot: samples could read what you copy.")
-    return {"ready": ready, "state": state(), "problems": problems}
+    return {"ready": not problems, "state": state(), "problems": problems}
 
 
 def details():

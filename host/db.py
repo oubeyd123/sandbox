@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS steps (
 """
 # Columns added after the first version; added to an older database when it is opened.
 NEW_COLUMNS = {"test_folder": "TEXT", "sample_file": "TEXT", "end_reason": "TEXT", "end_detail": "TEXT",
-               "as_admin": "INTEGER NOT NULL DEFAULT 0", "fake_net": "INTEGER NOT NULL DEFAULT 1"}
+               "as_admin": "INTEGER NOT NULL DEFAULT 0", "fake_net": "INTEGER NOT NULL DEFAULT 1",
+               "vm": "TEXT"}
 
 LIVE_MONITOR = "Live monitor"  # file_name of a session with no sample
 
@@ -56,6 +57,9 @@ class Database:
             for name, kind in NEW_COLUMNS.items():
                 if name not in have:
                     self._conn.execute(f"ALTER TABLE analyses ADD COLUMN {name} {kind}")
+            # Scans from before a time limit ruled out "clean".
+            self._conn.execute("UPDATE analyses SET verdict='inconclusive' "
+                               "WHERE verdict='clean' AND end_reason='timeout'")
 
     def _query(self, sql, args=()):
         with self._lock:
@@ -152,29 +156,43 @@ class Database:
         with self._lock, self._conn:
             self._conn.execute("UPDATE analyses SET verdict=? WHERE id=?", (verdict, analysis_id))
 
-    # Analyses of a sample: preparing (VM being reset) → waiting (VM starting) → running (agent has the task) → ended / failed.
+    # Analyses of a sample: (queued →) preparing (VM being reset) → waiting (VM starting) → running (agent has the task) → ended / failed.
 
     def create_analysis(self, file_name, sha256, size, timeout_s, test_folder, sample_file,
-                        status="waiting", as_admin=False, fake_net=True):
+                        status="waiting", as_admin=False, fake_net=True, vm=None):
         with self._lock, self._conn:
             cursor = self._conn.execute(
                 "INSERT INTO analyses (file_name, sha256, size, status, timeout_s, created_at, "
-                "test_folder, sample_file, as_admin, fake_net) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "test_folder, sample_file, as_admin, fake_net, vm) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (file_name, sha256, size, status, timeout_s, now(), test_folder, sample_file, int(bool(as_admin)),
-                 int(bool(fake_net))))
+                 int(bool(fake_net)), vm))
         return self.get_analysis(cursor.lastrowid)
 
     def fail_unfinished(self, error):
-        """Mark analyses left waiting or running by an earlier, interrupted run as failed."""
+        """Mark analyses left waiting or running by an earlier, interrupted run as failed.
+
+        Returns them as they were. Queued ones stay queued.
+        """
+        unfinished = "status IN ('preparing', 'waiting', 'running')"
         with self._lock, self._conn:
+            rows = [dict(row) for row in self._conn.execute(f"SELECT * FROM analyses WHERE {unfinished}")]
             self._conn.execute(
-                "UPDATE analyses SET status='failed', end_reason='failed', error=?, ended_at=? "
-                "WHERE status IN ('preparing', 'waiting', 'running')", (error, now()))
+                "UPDATE analyses SET status='failed', end_reason='host_error', error=?, ended_at=?, "
+                "verdict=CASE WHEN verdict IN ('malicious', 'suspicious') THEN verdict ELSE 'inconclusive' END "
+                f"WHERE {unfinished}", (error, now()))
+        return rows
+
+    def set_status(self, analysis_id, status):
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE analyses SET status=? WHERE id=?", (status, analysis_id))
 
     def set_waiting(self, analysis_id):
         """The VM is clean: the next agent that says hello gets this analysis."""
-        with self._lock, self._conn:
-            self._conn.execute("UPDATE analyses SET status='waiting' WHERE id=?", (analysis_id,))
+        self.set_status(analysis_id, "waiting")
+
+    def queued(self):
+        """Analyses waiting for their turn, oldest first."""
+        return self._query("SELECT * FROM analyses WHERE status='queued' ORDER BY id")
 
     def claim_waiting(self):
         """Hand the oldest waiting analysis to the agent that just said hello, or return None."""

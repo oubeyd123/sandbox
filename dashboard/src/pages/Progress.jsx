@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { duration, useApi } from "../api.js";
+import { duration, post, useApi } from "../api.js";
 import Icon from "../components/Icon.jsx";
 import { SEVERITY } from "../events.js";
 import { useLive } from "../useLive.js";
@@ -28,6 +28,7 @@ export default function Progress({ id }) {
   const { detections } = useLive(id);
   const [now, setNow] = useState(Date.now());
   const [stopping, setStopping] = useState(false);
+  const [problem, setProblem] = useState(null);
   const done = data?.done;
 
   useEffect(() => {
@@ -40,6 +41,7 @@ export default function Progress({ id }) {
 
   if (!data) return <main className="page narrow"><p className="empty">{error || "Loading…"}</p></main>;
   const { analysis, steps } = data;
+  const queued = analysis.status === "queued";
   const stage = stageOf(steps);
   const elapsed = stage.since ? Math.max(0, (now - stage.since) / 1000) : 0;
   const total = Math.max(0, (now - Date.parse(analysis.created_at)) / 1000);
@@ -53,16 +55,38 @@ export default function Progress({ id }) {
     "Almost there.",
   ][stage.index];
 
-  const stop = async () => {
+  const end = async (how) => {
     setStopping(true);
-    const reply = await fetch(`/api/analyses/${id}/stop`, { method: "POST" }).catch(() => null);
-    if (!reply?.ok) setStopping(false);
+    setProblem(null);
+    try {
+      await post(`/api/analyses/${id}/${how}`);
+    } catch (reason) {
+      setProblem(reason.message);
+      setStopping(false);
+    }
   };
+
+  if (queued) {
+    return (
+      <main className="page narrow">
+        <h2 className="page-title">{analysis.file_name}</h2>
+        {(error || problem) && <p className="notice bad">{error || problem}</p>}
+        <div className="card block">
+          <h3>Waiting in the queue</h3>
+          <p className="muted">It starts when the scans before it are done. You can close this page.</p>
+          <div className="progress-actions">
+            <a className="button" href="#/">See the queue</a>
+            <button className="button" disabled={stopping} onClick={() => end("stop")}>Take it out</button>
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="page narrow">
       <h2 className="page-title">{analysis.file_name}</h2>
-      {error && <p className="notice bad">{error}</p>}
+      {(error || problem) && <p className="notice bad" role="alert">{error || problem}</p>}
       <div className="card run">
         <section className="run-now">
           <h3>{stopping ? "Stopping" : STAGES[stage.index]}</h3>
@@ -72,11 +96,14 @@ export default function Progress({ id }) {
           <div className={`bar ${counting ? "" : "busy"}`}>
             <span style={counting ? { width: `${100 * Math.min(1, elapsed / analysis.timeout_s)}%` } : undefined} />
           </div>
-          <p className="muted">{stopping ? "Stopping and resetting the VM." : hint}</p>
+          <p className="muted">{stopping ? "Collecting the last events, then resetting the VM." : hint}</p>
           <span className="spacer" />
           <div className="progress-actions">
             <a className="button" href={`#/live/${id}`}>Watch live</a>
-            {data.can_stop && stage.index < 4 && <button className="button" disabled={stopping} onClick={stop}>Stop scan</button>}
+            {data.can_stop && stage.index < 4 && <button className="button" disabled={stopping} onClick={() => end("stop")}
+              title="Ends the observation now and reports what was seen">Stop and report</button>}
+            {data.can_force_off && stage.index < 4 && <button className="button danger" onClick={() => end("force-off")}
+              title="Cuts the virtual machine's power at once. The last events may be missing.">Force off</button>}
             <span className="spacer" />
             <span className="muted small">Total {duration(total)}</span>
           </div>

@@ -405,7 +405,9 @@ class DNSHandler(socketserver.BaseRequestHandler):
 
 class TCPServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
-    allow_reuse_address = False  # on Windows, reuse would let another program take the port too
+    # On Windows, reuse would let another program take the port too. On Linux it does not, and without it
+    # the port stays blocked for a minute after each scan.
+    allow_reuse_address = sys.platform != "win32"
 
 
 class UDPServer(socketserver.ThreadingUDPServer):

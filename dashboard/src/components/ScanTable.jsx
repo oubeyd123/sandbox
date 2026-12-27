@@ -1,7 +1,7 @@
-import { fileSize } from "../api.js";
+import { ACTIVE, fileSize } from "../api.js";
 import VerdictBadge from "./VerdictBadge.jsx";
 
-const isActive = (scan) => ["preparing", "waiting", "running"].includes(scan.status);
+const isActive = (scan) => ACTIVE.includes(scan.status);
 
 export default function ScanTable({ scans }) {
   return (

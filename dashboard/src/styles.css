@@ -69,6 +69,7 @@ header nav a.on { border-bottom-color: var(--brand); color: var(--text); font-we
 .primary, .button.primary { background: var(--ink); border-color: var(--ink); color: #fff; font-weight: 600; }
 .primary:hover:not(:disabled), .button.primary:hover { background: var(--ink-hover); }
 button:disabled { cursor: default; opacity: .45; }
+.button.danger { border-color: #8c1820; color: #8c1820; }
 .link { background: none; border: 0; color: var(--link); padding: 0; text-decoration: underline; }
 .notice { display: flex; align-items: center; gap: 9px; margin: 0 0 14px; padding: 10px 14px; border-radius: 4px; background: var(--warning-bg); color: #5f3d00; }
 .notice.bad { background: var(--critical-bg); color: #8c1820; }
@@ -417,3 +418,7 @@ a.mitre:hover { text-decoration: underline; }
   .step:not(:last-child)::before { left: 64px; }
 }
 @media (prefers-reduced-motion: reduce) { .bar.busy span, .pulse { animation: none; } }
+
+.queue { margin: 0; padding-left: 22px; }
+.queue li { padding: 4px 0; }
+.queue li .link { margin-left: 12px; }

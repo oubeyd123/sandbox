@@ -17,7 +17,14 @@ Open http://127.0.0.1:8001:
 - **History:** every scan, with search and a filter by verdict.
 - **Live view:** the raw events of any session, as they arrive.
 
-One scan runs at a time. `main.py --headless` hides the VM window. "Virtual machine" on the page (or `--vm virtualbox|kvm`) chooses the hypervisor; KVM needs Linux, see [docs/kvm.md](docs/kvm.md).
+One scan runs at a time; more files wait in a queue, which is kept on disk. After a restart or **Force off** the queue waits until you press "Start the queue".
+
+- **Stop and report** ends the observation, waits 5 s for events on their way, and reports. **Force off** cuts the VM's power at once. Neither can give "no threat detected".
+- With KVM, the VM is switched off 420 s after it started, whatever it is doing, so the time limit is at most 5 min.
+- With KVM, a scan is refused if the VM is not isolated. With either hypervisor, scans are refused after a reset that failed, until "Check again" works.
+- On Linux, Fennec keeps the PC awake during a scan.
+
+`main.py --headless` hides the VM window. "Virtual machine" on the page (or `--vm virtualbox|kvm`) chooses the hypervisor; KVM needs Linux, see [docs/kvm.md](docs/kvm.md).
 
 ### From the command line
 
@@ -50,7 +57,8 @@ To rebuild a report from the stored events (it comes out identical):
 | Process tree, attribution, rules | `host/rules.py` |
 | Report | `host/report.py` |
 | VM setup | `guest-setup/*.ps1`, `guest-setup/sysmon-config.xml` |
-| Web pages | `dashboard/` (React), `host/scanner.py` (starts scans) |
+| Web pages | `dashboard/` (React), `host/scanner.py` (starts scans, queue) |
+| Check of `win10-lite` (Linux) | `host/kvm/check-win10.sh`, `host/kvm/check_win10.py`, `guest-setup/check/` |
 | Harmless test programs | `samples/` |
 
 Documents:

@@ -14,7 +14,7 @@ a login entry and a task for Notepad, 04 writes a small script into Temp). Reset
 | `06_mass_edit` | adds a line to every file | suspicious | mass modification |
 | `07_harmless_report` | writes one summary file | clean | folder changes (info) |
 | `08_harmless_commands` | runs two shell commands | clean | shell (info) |
-| `09_runs_too_long` | waits 15 minutes | clean, but INCOMPLETE | none; its PID listed as still running |
+| `09_runs_too_long` | waits 15 minutes | inconclusive, and INCOMPLETE | none; its PID listed as still running |
 | `10_network` | looks up a domain, connects to the PC | clean | network attempt (info) |
 | `11_wmi_escape` | starts its child through WMI (the child's parent is WmiPrvSE.exe), which renames all files | malicious | mass renaming, by a process "started through WMI" |
 | `12_task_escape` | copies itself to Temp, has the Task Scheduler run the copy, which renames all files | malicious | scheduled task, mass renaming by the copy |

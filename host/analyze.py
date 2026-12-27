@@ -72,6 +72,9 @@ def main_cli():
         sys.exit(f"No such file: {args.sample}")
     if not 5 <= args.timeout <= 3600:
         sys.exit("--timeout must be between 5 and 3600 seconds")
+    longest = 3600 if args.no_vm else vms.max_timeout(vms.ALL[args.vm])
+    if args.timeout > longest:
+        sys.exit(f"--timeout can be at most {longest} seconds with this virtual machine")
     if not SAFE_FOLDER.match(args.test_folder):
         sys.exit("--test-folder must be a plain path such as C:\\TestData")
     config.DATA.mkdir(exist_ok=True)

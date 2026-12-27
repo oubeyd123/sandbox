@@ -8,7 +8,17 @@ ALL = {"virtualbox": vm, "kvm": vm_kvm}
 
 def choices():
     """For the dashboard: every hypervisor, and why it cannot be used on this PC."""
-    return [{"id": name, "label": module.LABEL, "unavailable": module.unavailable()} for name, module in ALL.items()]
+    return [{"id": name, "label": module.LABEL, "unavailable": module.unavailable(),
+             "max_timeout": max_timeout(module)} for name, module in ALL.items()]
+
+
+BOOT_SHARE = 120  # seconds of the limit for the whole run kept for Windows to start
+
+
+def max_timeout(module):
+    """The longest observation this hypervisor's limit for the whole run leaves room for."""
+    limit = getattr(module, "RUN_LIMIT", None)
+    return limit - BOOT_SHARE if limit else 3600
 
 
 def default():

@@ -20,6 +20,7 @@ Every value here comes from the VM and is untrusted: rules only compare text.
 """
 
 import ipaddress
+import json
 import re
 import threading
 from collections import Counter
@@ -725,6 +726,7 @@ class Engine:
                                    "its memory or stop it",
                  "fake_internet_limit": "the sample made more requests to the fake internet than the "
                                         "sandbox keeps; the rest were answered but not recorded",
+                 "events_lost": "some events from the VM never arrived",
                  "events_limit_reached": "the VM sent more events than the sandbox keeps for one analysis; "
                                          "the rest were dropped"}
         return [f"{texts.get(e['data'].get('what'), e['data'].get('what') or 'a sensor problem')} "
@@ -783,8 +785,27 @@ def engine_for(db, analysis_id, replay=True):
     engine = Engine(sample_mode=bool(analysis.get("sha256")))
     engine.test_folder = analysis.get("test_folder")
     if replay:
-        engine.feed(db.get_events(analysis_id))
+        engine.feed(counted_events(analysis, db.get_events(analysis_id)))
     return engine
+
+
+def counted_events(analysis, events):
+    """The events that count: all, or those from before the user stopped the scan."""
+    detail = analysis.get("end_detail") or {}
+    if isinstance(detail, str):
+        detail = json.loads(detail)
+    last = detail.get("stopped_after_event")
+    return events if last is None else [e for e in events if e["id"] <= last]
+
+
+def save_detections(db, analysis_id, engine):
+    """Make the stored detections exactly those of this engine."""
+    for row in db.get_detections(analysis_id):
+        if row["rule_id"] not in engine.matches:
+            db.delete_detection(analysis_id, row["rule_id"])
+    for rule_id, ids in engine.matches.items():
+        rule = RULES[rule_id]
+        db.save_detection(analysis_id, rule.id, rule.severity, rule.title, rule.mitre, ids)
 
 
 SEVERITY_ORDER = {HIGH: 0, MEDIUM: 1, INFO: 2}

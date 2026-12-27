@@ -23,6 +23,7 @@ import vms
 from db import Database
 from orchestrator import Orchestrator
 from scanner import Scanner
+from vm import VMError
 
 
 def event_store(db, broadcaster, detector):
@@ -35,6 +36,22 @@ def event_store(db, broadcaster, detector):
             if found:
                 broadcaster.publish(analysis_id, {"type": "detections", **found})
     return store
+
+
+def clean_up(unfinished):
+    """After a crash the VM may still be running a sample: switch it off and make it clean again.
+
+    Returns why that failed, or None. VirtualBox's VM is left as it is; the next scan resets it.
+    """
+    if not any(row["vm"] == "kvm" for row in unfinished):
+        return None
+    print("The last scan was interrupted; resetting its VM", flush=True)
+    try:
+        vms.ALL["kvm"].restore()
+    except VMError as error:
+        print(f"The VM could not be reset: {error}", flush=True)
+        return f"The VM could not be reset after an interrupted scan: {error}"
+    return None
 
 
 def build(db_path, dashboard_port=config.DASHBOARD_PORT, scans=None, agent_host=config.AGENT_API_HOST):
@@ -51,7 +68,7 @@ def build(db_path, dashboard_port=config.DASHBOARD_PORT, scans=None, agent_host=
         sys.exit("No agent token yet. Run guest-setup\\build-cd.ps1 first.")
     db = Database(db_path)
     db.end_monitoring()  # sessions from an earlier run cannot receive events any more
-    db.fail_unfinished("Interrupted: the sandbox was closed during the analysis")
+    blocked = clean_up(db.fail_unfinished("Interrupted: Fennec was closed or crashed during the analysis"))
     broadcaster = live.Broadcaster()
     detector = rules.Detector(db)
     fake = fakenet.FakeInternet(event_store(db, broadcaster, detector), host=agent_host)
@@ -60,8 +77,10 @@ def build(db_path, dashboard_port=config.DASHBOARD_PORT, scans=None, agent_host=
               "show server names.", flush=True)
     scanner = None
     if scans is not None:
-        scanner = Scanner(Orchestrator(db, broadcaster, say=lambda text: print(text, flush=True),
-                                       fakenet=fake, **scans))
+        orchestrator = Orchestrator(db, broadcaster, say=lambda text: print(text, flush=True),
+                                       fakenet=fake, **scans)
+        orchestrator.blocked = blocked
+        scanner = Scanner(orchestrator)
     agent_app = agent_api.create_app(db, broadcaster, token, detector)
     agent_app.state.fake_internet = fake
     return agent_app, dashboard_api.create_app(db, broadcaster, scanner, dashboard_port), db, broadcaster

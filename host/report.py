@@ -27,6 +27,11 @@ SOURCE = {"file_access": "Security", "fs_change": "watcher", "baseline_file": "a
           "sample_start": "agent", "sample_exit": "agent", "sample_error": "agent",
           "fake_dns": "fake internet", "fake_http": "fake internet", "fake_tls": "fake internet",
           "fake_tcp": "fake internet"}
+# End reasons other than "finished": nobody saw what the program would have done next.
+CUT_SHORT = {"timeout", "stopped", "run_limit", "vm_stopped", "host_error", "failed"}
+SHORT_REASON = {"timeout": "time limit reached", "stopped": "stopped by the user",
+                "run_limit": "limit for the whole run reached", "vm_stopped": "the VM switched off",
+                "host_error": "problem on this PC"}
 TIMELINE_LIMIT = 2000  # rows in report.md; report.json has them all
 
 
@@ -65,6 +70,8 @@ def limits(verdict, analysis, end_detail, engine):
     if analysis.get("end_reason") == "timeout":
         lines.append(f"The {analysis.get('timeout_s')} s time limit stopped it while it was still running. "
                      "What it does later was not seen.")
+    elif analysis.get("status") != "failed" and analysis.get("end_reason") in CUT_SHORT:
+        lines.append(cut_short_text(analysis["end_reason"], end_detail) + " What it does later was not seen.")
     full = {**analysis, "end_detail": end_detail}
     spots = monitoring_problems(engine, full) + blind_spots(engine, full)
     lines += [spot[:1].upper() + spot[1:] + "." for spot in spots]
@@ -76,10 +83,26 @@ def limits(verdict, analysis, end_detail, engine):
     return lines
 
 
+def cut_short_text(reason, detail):
+    """Why the observation ended early, for every reason but the time limit."""
+    after = f"{detail.get('elapsed_s')} s after the program started"
+    if reason == "stopped":
+        text = (f"You cut the VM's power {after}, so the last events may be missing." if detail.get("forced_off")
+                else f"You stopped the scan {after}.")
+        late = detail.get("late_events")
+        return text + (f" {late} event(s) arrived after that; they are kept but not counted." if late else "")
+    if reason == "run_limit":
+        return (f"The VM was switched off {after}, because the limit of {detail.get('run_limit_s')} s for the "
+                "whole run passed.")
+    if reason == "vm_stopped":
+        return f"The VM switched off or crashed {after}."
+    return f"{detail.get('cause') or 'A problem on this PC'}, so the scan was ended {after}."
+
+
 def final_verdict(engine, analysis):
-    """The rules' verdict, except that a failed or disturbed analysis never counts as clean."""
+    """The rules' verdict, except that a run that was cut short or disturbed never counts as clean."""
     verdict = engine.verdict()
-    failed = analysis.get("end_reason") == "failed" or analysis.get("status") == "failed"
+    failed = analysis.get("end_reason") in CUT_SHORT or analysis.get("status") == "failed"
     disturbed = bool(monitoring_problems(engine, analysis))
     # It looked for a VM and then did nothing we could see: maybe because it found one.
     evasive = bool(engine.vm_checks)
@@ -210,7 +233,7 @@ def build(db, analysis_id):
     by_id = {e["id"]: e for e in events}
     engine = rules.Engine(sample_mode=bool(analysis.get("sha256")))
     engine.test_folder = analysis.get("test_folder")
-    engine.feed(events)
+    engine.feed(rules.counted_events(analysis, events))
     verdict = final_verdict(engine, analysis)
 
     # The process tree, from the root down.
@@ -272,6 +295,9 @@ def build(db, analysis_id):
     end_detail = json.loads(analysis["end_detail"]) if analysis.get("end_detail") else {}
     if analysis.get("end_reason") == "finished" and (seconds := run_seconds(engine)) is not None:
         end_detail["elapsed_s"] = seconds
+    if end_detail.get("stopped_after_event") is not None:
+        end_detail["late_events"] = sum(e["kind"] != "metrics" and e["id"] > end_detail["stopped_after_event"]
+                                        for e in events)
 
     return {
         "analysis": {**{k: analysis.get(k) for k in ("id", "file_name", "sha256", "size", "status", "timeout_s",
@@ -337,7 +363,7 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
         names = ", ".join(f"{p['name']} (PID {p['pid']})" for p in end_detail.get("running_at_end", []))
         lines.append(f"INCOMPLETE: the time limit of {end_detail.get('time_limit_s')} s ended the observation "
                      f"before the program ended (still running: {names}). Behaviour after that was not observed, so the verdict "
-                     "covers the observed period only.")
+                     "covers the observed period only and cannot be \"no threat detected\".")
         if end_detail.get("events_missing"):
             lines.append("EVENTS MISSING: Windows was still recording faster than the agent could read when the "
                          "observation ended, so some late events are not in this report.")
@@ -346,6 +372,9 @@ def reasons(verdict, findings, counted, outside, analysis, end_detail, engine):
                      "before the time limit.")
     elif analysis.get("end_reason") == "failed":
         lines.append(f"FAILED: {analysis.get('error')}")
+    elif analysis.get("end_reason") in CUT_SHORT:
+        lines.append(f"INCOMPLETE: {analysis['error']}." if analysis.get("status") == "failed" else
+                     f"INCOMPLETE: {cut_short_text(analysis['end_reason'], end_detail)}")
     problems = monitoring_problems(engine, {**analysis, "end_detail": end_detail})
     for problem in problems:
         lines.append(f"MONITORING DISTURBED: {problem}. Events after that may be missing.")
@@ -396,7 +425,7 @@ def markdown(r):
     add = out.append
     add(f"# Fennec report — analysis {a['id']}: {md(a['file_name'])}\n")
     add(f"**Verdict: {VERDICT_TEXT.get(r['verdict'], r['verdict'])}**"
-        + (" — observation incomplete (time limit reached)" if a["end_reason"] == "timeout" else "") + "\n")
+        + (f" — observation incomplete ({SHORT_REASON[a['end_reason']]})" if a["end_reason"] in SHORT_REASON else "") + "\n")
     told = r["story"]
     add(f"{md(told['headline'])} {md(told['advice'])}\n")
     if told["steps"]:
@@ -435,7 +464,9 @@ def markdown(r):
         add("| Fake internet | off: the VM had no network |")
     end = {"finished": f"program ended after {run.get('elapsed_s')} s (before the time limit)",
            "timeout": f"time limit reached after {run.get('elapsed_s')} s, program still running",
-           "failed": "analysis failed"}.get(a["end_reason"], a["end_reason"] or a["status"])
+           "failed": "analysis failed",
+           **{reason: f"{text}" + (f" after {run['elapsed_s']} s" if run.get("elapsed_s") is not None else "")
+              for reason, text in SHORT_REASON.items() if reason != "timeout"}}.get(a["end_reason"], a["end_reason"] or a["status"])
     add(f"| End of observation | {end} |")
     if run.get("running_at_end"):
         add("| Still running at the end | " + ", ".join(

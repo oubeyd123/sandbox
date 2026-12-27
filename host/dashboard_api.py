@@ -16,7 +16,7 @@ import report
 import rules
 import vm as vm_module
 import vms
-from scanner import Busy
+from scanner import Blocked, Busy
 
 DIST = Path(__file__).resolve().parent.parent / "dashboard" / "dist"
 
@@ -31,7 +31,7 @@ class DashboardFiles(StaticFiles):
 
 
 MAX_SAMPLE = 200 * 1024 * 1024  # bytes
-UNFINISHED = {"preparing", "waiting", "running"}
+UNFINISHED = {"queued", "preparing", "waiting", "running"}
 
 
 def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
@@ -91,7 +91,9 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
     def progress(analysis_id: int):
         analysis = analysis_or_404(analysis_id)
         mine = bool(scanner and scanner.current == analysis_id)
-        return {"analysis": analysis, "steps": db.get_steps(analysis_id), "can_stop": mine,
+        waiting = bool(scanner) and analysis["status"] == "queued"
+        return {"analysis": analysis, "steps": db.get_steps(analysis_id), "can_stop": mine or waiting,
+                "can_force_off": mine and scanner.orchestrator.use_vm,
                 "done": not mine and analysis["status"] not in UNFINISHED}
 
     @app.get("/api/scans")
@@ -101,7 +103,9 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
     @app.get("/api/scanner")
     def scanner_state():
         return {"enabled": scanner is not None, "busy": bool(scanner and scanner.busy),
-                "current": scanner.current if scanner else None, "default_timeout": config.TIME_LIMIT}
+                "current": scanner.current if scanner else None, "default_timeout": config.TIME_LIMIT,
+                "queue": [{"id": row["id"], "file_name": row["file_name"]} for row in db.queued()],
+                "paused": bool(scanner and scanner.paused), "blocked": scanner.blocked if scanner else None}
 
     def hypervisor(name):
         """The module for a name from the browser; None keeps the current one."""
@@ -133,16 +137,22 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
     @app.post("/api/scans", status_code=201, dependencies=[Depends(own_page)])
     async def start_scan(request: Request, name: Annotated[str, Query(max_length=255)],
                          timeout: Annotated[int, Query(ge=5, le=3600)] = config.TIME_LIMIT,
-                         admin: bool = False, fake_internet: bool = True, vm: str | None = None):
-        """The body is the .exe itself."""
+                         admin: bool = False, fake_internet: bool = True, vm: str | None = None,
+                         queue: bool = False):
+        """The body is the .exe itself. queue: wait for the scans before it instead of being refused."""
         if not scanner:
             raise HTTPException(409, "Scans can only be started here when main.py runs the sandbox.")
         name = re.sub(r"[^\w .()\[\]-]", "_", re.split(r"[\\/]", name)[-1]).strip()
         if not name.lower().endswith(".exe"):
             raise HTTPException(400, "Only .exe files can be analyzed.")
-        if scanner.busy:
+        if scanner.busy and not queue:
             raise HTTPException(409, "Another scan is running. Wait for it to end.")
+        if scanner.blocked and not queue:
+            raise HTTPException(409, f"Scans are blocked. {scanner.blocked}")
         chosen = hypervisor(vm)
+        longest = vms.max_timeout(chosen or scanner.orchestrator.vm) if scanner.orchestrator.use_vm else 3600
+        if timeout > longest:
+            raise HTTPException(400, f"The time limit can be at most {longest} s with this virtual machine.")
         uploads = config.DATA / "uploads"
         uploads.mkdir(parents=True, exist_ok=True)
         path = uploads / f"{uuid.uuid4().hex}.bin"
@@ -158,10 +168,13 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
                     file.write(chunk)
             if size < 64:
                 raise HTTPException(400, "The file is empty or not a Windows program.")
-            return {"id": await scanner.start(path, name, timeout, config.TEST_FOLDER, admin, fake_internet,
-                                              chosen)}
+            submit = scanner.add if queue else scanner.start
+            return {"id": await submit(path, name, timeout, config.TEST_FOLDER, admin, fake_internet, chosen)}
         except Busy:
-            raise HTTPException(409, "Another scan is running. Wait for it to end.") from None
+            raise HTTPException(409, "The queue is full." if queue else
+                                "Another scan is running. Wait for it to end.") from None
+        except Blocked as reason:
+            raise HTTPException(409, f"Scans are blocked. {reason}") from None
         finally:
             path.unlink(missing_ok=True)
 
@@ -170,6 +183,32 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
         if not scanner or not scanner.stop(analysis_id):
             raise HTTPException(409, "This scan is not running.")
         return Response(status_code=204)
+
+    @app.post("/api/analyses/{analysis_id}/force-off", status_code=204, dependencies=[Depends(own_page)])
+    async def force_off(analysis_id: int):
+        try:
+            if not scanner or not await scanner.force_off(analysis_id):
+                raise HTTPException(409, "This scan is not running.")
+        except vm_module.VMError as error:
+            raise HTTPException(502, f"The VM could not be switched off: {error}") from None
+        return Response(status_code=204)
+
+    @app.post("/api/queue/resume", status_code=204, dependencies=[Depends(own_page)])
+    async def resume_queue():
+        if not scanner:
+            raise HTTPException(409)
+        scanner.resume()
+        return Response(status_code=204)
+
+    @app.post("/api/scanner/recheck", dependencies=[Depends(own_page)])
+    async def recheck():
+        """After a failed reset: try it again."""
+        if not scanner:
+            raise HTTPException(409)
+        try:
+            return {"blocked": await scanner.recheck()}
+        except Busy:
+            raise HTTPException(409, "A scan is running.") from None
 
     @app.websocket("/ws/analyses/{analysis_id}")
     async def stream(websocket: WebSocket, analysis_id: int):
