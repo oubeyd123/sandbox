@@ -13,6 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import config
 import report
+import report_html
 import rules
 import vm as vm_module
 import vms
@@ -80,11 +81,14 @@ def create_app(db, live, scanner=None, port=config.DASHBOARD_PORT):
 
     @app.get("/api/analyses/{analysis_id}/report.{kind}")
     def download(analysis_id: int, kind: str):
-        if kind not in ("md", "json"):
+        if kind not in ("md", "json", "html"):
             raise HTTPException(404)
         built = built_report(analysis_id)
-        text = report.markdown(built) if kind == "md" else json.dumps(built, indent=1, ensure_ascii=False)
-        return Response(text, media_type="text/markdown" if kind == "md" else "application/json", headers={
+        text, media = {"md": lambda: (report.markdown(built), "text/markdown"),
+                       "html": lambda: (report_html.page(built), "text/html"),
+                       "json": lambda: (json.dumps(built, indent=1, ensure_ascii=False), "application/json")}[kind]()
+        # Always a download: a page made from the VM's data never runs as part of this site.
+        return Response(text, media_type=media, headers={
             "Content-Disposition": f'attachment; filename="report-{analysis_id}.{kind}"'})
 
     @app.get("/api/analyses/{analysis_id}/progress")

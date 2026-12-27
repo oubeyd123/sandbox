@@ -259,7 +259,7 @@ export default function Result({ id }) {
           </div>
           <div className="hero-actions">
             <a className="button" href="#/">Scan another</a>
-            <a className="button primary" href={`/api/analyses/${id}/report.md`}><Icon name="download" size={15} /> Report</a>
+            <a className="button primary" href={`/api/analyses/${id}/report.html`}><Icon name="download" size={15} /> Report</a>
           </div>
         </div>
         {(a.status === "failed" || story.limits.length > 0) && (

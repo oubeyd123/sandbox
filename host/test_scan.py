@@ -88,6 +88,9 @@ class ScanTest(ScanCase):
         self.assertEqual([n["target"] for n in result["network"]["sample"]], ["a.example"])
         self.assertEqual(result["network"]["others"][0]["targets"], ["windows.example"])
         self.assertIn("a.example", self.dash.get(f"/api/analyses/{analysis_id}/report.md").text)
+        page = self.dash.get(f"/api/analyses/{analysis_id}/report.html")
+        self.assertIn("attachment", page.headers["content-disposition"])
+        self.assertIn("a.example", page.text)
         time.sleep(agent_api.HELLO_SECONDS)
         self.agent.post("/agent/hello", json={})  # a live session is not a scan
         history = self.dash.get("/api/scans").json()
