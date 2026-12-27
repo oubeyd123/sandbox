@@ -1,287 +1,376 @@
 #!/usr/bin/env bash
-# Makes and prepares Fennec's lab VM for KVM on Linux. What hide-vm, harden-pc, build-cd and
-# finish-snapshot do for VirtualBox on Windows. Guide: docs/kvm.md
+# Prepares the Windows image that Fennec's KVM runs start from. No network card is ever used.
 #
-#   sudo host/kvm/fennec-kvm.sh check              what is missing on this PC
-#   sudo host/kvm/fennec-kvm.sh network            the closed network, its firewall, the fake internet's ports
-#   sudo host/kvm/fennec-kvm.sh create WINDOWS.iso the VM, with a real PC's hardware names
-#   sudo host/kvm/fennec-kvm.sh internet on|off    real internet, only to install Python and Sysmon
-#   sudo host/kvm/fennec-kvm.sh cd                 build the setup CD and put it in the VM
-#   sudo host/kvm/fennec-kvm.sh finish             close everything and take the clean snapshot
+#   host/kvm/fennec-kvm.sh check              what is missing on this PC
+#   host/kvm/fennec-kvm.sh cd                 download the tools and build the setup CD (normal user)
+#   sudo host/kvm/fennec-kvm.sh import        copy win10-lite's disk and define the VM sbx-setup
+#        then start sbx-setup, run setup.cmd from the CD, and start it once more to test the logon
+#   sudo host/kvm/fennec-kvm.sh seal          make the read-only base image from sbx-setup
+#   sudo host/kvm/fennec-kvm.sh remove-setup  delete sbx-setup, its disk copy and its CD
+#
+# Options: import [SETUP.iso]
+#          seal [--replace] [--unproven]   replace an earlier base; accept a setup whose record on
+#                                          the serial port is missing or incomplete
+# win10-lite is only read. It must be shut down. The root parts ask nothing, so pkexec works too.
 set -euo pipefail
 export LC_ALL=C
+umask 022
 
-VM=fennec-win10          # these three: same as host/config.py
-NET=fennec
-SNAPSHOT=ReadyForAnalysis
-BRIDGE=virbr-fennec
-HOST_IP=192.168.56.1
+SOURCE=win10-lite
+SETUP=sbx-setup
 IMAGES=/var/lib/libvirt/images
-DISK=$IMAGES/$VM.qcow2
-SETUP_ISO=$IMAGES/fennec-setup.iso
-MEMORY=${FENNEC_MEMORY:-4096}   # MB
-CPUS=${FENNEC_CPUS:-4}
-DISK_GB=${FENNEC_DISK_GB:-100}  # grows as it fills
-# Same list as fakenet.py and harden-pc.ps1: 8000 is the agent, the rest the fake internet.
-OPEN_TCP="21, 25, 80, 110, 143, 443, 465, 587, 993, 995, 1080, 1337, 4444, 5555, 6667, 8000, 8080, 8443, 8888, 9001, 31337"
+DISK=$IMAGES/$SETUP.qcow2
+CD=$IMAGES/$SETUP.iso
+SERIAL=$IMAGES/$SETUP-serial.log      # what the VM writes to COM1; readable by everyone
+SBX=/var/lib/sbx
+BASE_NAME=win10-lite-v1
+BASE=$SBX/base/$BASE_NAME.qcow2
+RECORD=$SBX/base/$BASE_NAME.json
+RUNS=$SBX/runs
+VARIANT='Ankh Tech Windows 10 Pro 22H2 "Pro Lite" (unofficial image)'
+
+PYTHON_URL=https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe
+PYTHON_SHA=67b5635e80ea51072b87941312d00ec8927c4db9ba18938f7ad2d27b328b95fb
+SYSMON_URL=https://download.sysinternals.com/files/Sysmon.zip
+SYSMON_SHA=b77c0b98fc1badcc362d2a11df45f55361d54dc1b73b38e77d29a9bf1dea9b5a  # Sysmon64.exe 15.31
+PACKAGES=(psutil==7.2.2 pywin32==312 requests==2.34.2)
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-DATA=$ROOT/host/data
-PYTHON=$ROOT/host/.venv/bin/python
+OFFLINE=$ROOT/host/data/offline
+ISO=$OFFLINE/sbx-setup.iso
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'STOPPED: %s\n' "$*" >&2; exit 1; }
-# Reads all its input: 'grep -q' stops early, which pipefail can take for a failure.
-has() { grep "$@" >/dev/null; }
+trap 'printf "STOPPED: line %s failed: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 v() { virsh -c qemu:///system "$@"; }
-as_user() { if [ -n "${SUDO_USER:-}" ]; then sudo -u "$SUDO_USER" "$@"; else "$@"; fi; }
-need_root() { [ "$(id -u)" = 0 ] || die "run it with sudo"; }
-vm_exists() { v dominfo "$VM" >/dev/null 2>&1; }
-need_vm() { vm_exists || die "the VM $VM does not exist yet: run 'create' first"; }
+need_root() { [ "$(id -u)" = 0 ] || die "run '$1' as root (sudo or pkexec)"; }
+need_tools() { local t; for t in "$@"; do command -v "$t" >/dev/null || die "'$t' is missing"; done; }
+vm_exists() { v dominfo "$1" >/dev/null 2>&1; }
 need_off() {
-    [ "$(v domstate "$VM" | head -n1)" = "shut off" ] || die "shut Windows down from inside the VM first"
-    ! v dominfo "$VM" | has '^Managed save: *yes' || die "the VM is saved, not shut down: start it, then shut Windows down"
+    local state info
+    state=$(v domstate "$1" | head -n1) || die "there is no VM named $1"
+    [ "$state" = "shut off" ] || die "$1 is '$state'. Shut Windows down inside it first"
+    info=$(v dominfo "$1")
+    ! grep -q '^Managed save: *yes' <<<"$info" || die "$1 is saved, not shut down: start it, then shut Windows down"
 }
-iso_tool() { command -v xorriso || command -v genisoimage || command -v mkisofs || true; }
+free_gb() { df --output=avail -BG "$1" | tail -n1 | tr -dc 0-9; }
+
+# The user who runs Fennec, also when this was started with sudo or pkexec.
+caller() {
+    local uid=${PKEXEC_UID:-${SUDO_UID:-}}
+    if [ -z "$uid" ] && [ -n "${SUDO_USER:-}" ]; then uid=$(id -u "$SUDO_USER"); fi
+    if [[ ! $uid =~ ^[0-9]+$ ]] || [ "$uid" = 0 ]; then
+        die "the user who runs Fennec is not known: use sudo or pkexec from that user's session"
+    fi
+    say "$uid:$(id -g "$uid")"
+}
+
+# The path of a VM's only hard disk, from its definition.
+disk_of() {
+    v dumpxml --inactive "$1" | python3 -I -c '
+import sys, xml.etree.ElementTree as E
+disks = [d for d in E.parse(sys.stdin).findall("devices/disk") if d.get("device", "disk") == "disk"]
+if len(disks) != 1 or disks[0].get("type") != "file": sys.exit("this VM does not have exactly one disk file")
+print(disks[0].find("source").get("file"))'
+}
+
+# A disk that points to another file could make qemu-img read that file.
+need_plain_disk() {
+    qemu-img info -f qcow2 --output=json "$1" | python3 -I -c '
+import json, sys
+info = json.load(sys.stdin)
+extra = info.get("format-specific", {}).get("data", {}).get("data-file")
+if info.get("backing-filename") or extra: sys.exit("the disk depends on another file")' || die "$1 cannot be copied safely"
+}
 
 cmd_check() {
-    local bad=0 tool
-    for tool in virsh qemu-img nft openssl; do
+    local bad=0 tool state
+    for tool in virsh qemu-img xorriso python3 curl; do
         if command -v "$tool" >/dev/null; then say "ok       $tool"; else say "MISSING  $tool"; bad=1; fi
     done
-    if [ -n "$(iso_tool)" ]; then say "ok       CD writer"; else say "MISSING  xorriso (or genisoimage)"; bad=1; fi
-    if [ -e /dev/kvm ]; then say "ok       /dev/kvm"; else say "MISSING  /dev/kvm: turn on AMD-V / VT-x in the BIOS"; bad=1; fi
-    if command -v virsh >/dev/null && v version >/dev/null 2>&1; then say "ok       libvirt answers"; else say "MISSING  libvirt service: systemctl enable --now libvirtd"; bad=1; fi
-    if [ -x "$PYTHON" ]; then say "ok       host/.venv"; else say "MISSING  host/.venv: see docs/kvm.md"; bad=1; fi
-    if [ -f "$ROOT/dashboard/dist/index.html" ]; then say "ok       dashboard/dist"; else say "MISSING  dashboard/dist: copy it, or run 'npm install && npm run build' in dashboard"; bad=1; fi
     command -v virt-viewer >/dev/null || say "note     virt-viewer is missing: you will not see the VM's screen"
-    if [ -n "${SUDO_USER:-}" ] && ! id -nG "$SUDO_USER" | grep -qw libvirt; then
-        say "MISSING  $SUDO_USER is not in the group libvirt: usermod -aG libvirt $SUDO_USER, then log in again"; bad=1
+    if [ -e /dev/kvm ]; then say "ok       /dev/kvm"; else say "MISSING  /dev/kvm: turn on VT-x or AMD-V in the BIOS"; bad=1; fi
+    if grep -qsE '^(Y|1)' /sys/module/kvm_{intel,amd}/parameters/nested; then say "WRONG    nested virtualization is on"; bad=1; else say "ok       nested virtualization is off"; fi
+    if state=$(v domstate "$SOURCE" 2>/dev/null | head -n1); then
+        if [ "$state" = "shut off" ]; then say "ok       $SOURCE is shut off"; else say "WRONG    $SOURCE is '$state': shut it down"; bad=1; fi
+    else say "MISSING  the VM $SOURCE, or you are not in the group libvirt"; bad=1; fi
+    if [ "$(free_gb /var/lib)" -ge 30 ]; then say "ok       $(free_gb /var/lib) GB free"; else say "WRONG    less than 30 GB free in /var/lib"; bad=1; fi
+    if [ -f "$ISO" ]; then say "ok       setup CD"; else say "todo     setup CD: run 'cd'"; fi
+    if vm_exists "$SETUP"; then say "ok       $SETUP exists ($(v domstate "$SETUP" | head -n1))"; else say "todo     $SETUP: run 'import'"; fi
+    if [ -f "$BASE" ] && [ -f "$RECORD" ]; then say "ok       base image $BASE"; else say "todo     base image: run 'seal'"; fi
+    [ "$bad" = 0 ] || die "correct what is MISSING or WRONG, then run this again"
+    say "PASSED"
+}
+
+# $1: file, $2: address, $3: SHA-256 or empty
+download() {
+    if [ -s "$1" ] && { [ -z "$3" ] || [ "$(sha256sum <"$1" | cut -d' ' -f1)" = "$3" ]; }; then return; fi
+    say "      downloading $(basename "$1")"
+    curl -fsSL --proto '=https' --max-time 600 -o "$1.partial" "$2" || die "could not download $2"
+    if [ -n "$3" ] && [ "$(sha256sum <"$1.partial" | cut -d' ' -f1)" != "$3" ]; then
+        rm -f "$1.partial"; die "$2 does not have the expected SHA-256"
     fi
-    [ "$bad" = 0 ] && say "PASSED" || die "install what is missing, then run this again"
+    mv -f "$1.partial" "$1"
 }
 
-cmd_network() {
-    command -v nft >/dev/null || die "nft is missing (package nftables)"
-    local other
-    other=$(ip -o -4 addr show | awk -v ip="$HOST_IP/" -v br="$BRIDGE" 'index($4, ip) == 1 && $2 != br { print $2 }')
-    [ -z "$other" ] || die "$HOST_IP is already used by $other (VirtualBox's host-only network?). Remove that network first"
+cmd_cd() {
+    [ "$(id -u)" != 0 ] || die "run 'cd' as your normal user, not as root"
+    need_tools xorriso python3 curl sha256sum
+    local python=${FENNEC_PYTHON:-$ROOT/host/.venv/bin/python} files=$OFFLINE/cd file package name hash
+    [ -x "$python" ] || python=$(command -v python3)
+    mkdir -p "$OFFLINE/wheels"
 
-    say "[1/4] Firewall: the VM reaches only the agent port and the fake internet"
-    # Before the network, so it is never open. A drop is final whatever other firewalls allow.
-    cat > /etc/fennec-firewall.nft <<NFT
-table inet fennec
-delete table inet fennec
-table inet fennec {
-    chain input {
-        type filter hook input priority -10; policy accept;
-        iifname "$BRIDGE" jump from_vm
-    }
-    chain from_vm {
-        ct state established,related accept
-        udp dport 67 accept
-        ip daddr $HOST_IP tcp dport { $OPEN_TCP } accept
-        ip daddr $HOST_IP udp dport 53 accept
-        ip daddr $HOST_IP icmp type echo-request accept
-        drop
-    }
-    chain forward {
-        type filter hook forward priority -10; policy accept;
-        iifname "$BRIDGE" drop
-        oifname "$BRIDGE" drop
-    }
-    chain output {
-        type filter hook output priority -10; policy accept;
-        oifname "$BRIDGE" jump to_vm
-    }
-    chain to_vm {
-        ct state established,related accept
-        udp sport 67 accept
-        drop
-    }
-}
-NFT
-    nft -f /etc/fennec-firewall.nft
-    cat > /etc/systemd/system/fennec-firewall.service <<UNIT
-[Unit]
-Description=Fennec: firewall around the lab VM
-After=nftables.service firewalld.service ufw.service
+    say "[1/3] Files from the internet"
+    download "$OFFLINE/python-3.12.10-amd64.exe" "$PYTHON_URL" "$PYTHON_SHA"
+    download "$OFFLINE/Sysmon.zip" "$SYSMON_URL" ""
+    for package in "${PACKAGES[@]}"; do
+        name=${package/==/-}
+        if ! compgen -G "$OFFLINE/wheels/$name-*.whl" >/dev/null; then
+            "$python" -m pip download -q --disable-pip-version-check --only-binary=:all: --platform win_amd64 \
+                --python-version 3.12 --implementation cp -d "$OFFLINE/wheels" "${PACKAGES[@]}" || die "pip could not download the packages"
+            break
+        fi
+    done
 
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=$(command -v nft) -f /etc/fennec-firewall.nft
+    say "[2/3] Contents of the CD"
+    rm -rf -- "$files"
+    mkdir -p "$files/agent" "$files/wheels"
+    cp "$OFFLINE/python-3.12.10-amd64.exe" "$files/"
+    cp "$OFFLINE"/wheels/*.whl "$files/wheels/"
+    # The name in Microsoft's archive has been written with and without capitals.
+    python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    names = [n for n in z.namelist() if n.lower() == "sysmon64.exe"]
+    if len(names) != 1: sys.exit("Sysmon.zip does not hold sysmon64.exe")
+    open(sys.argv[2], "wb").write(z.read(names[0]))' "$OFFLINE/Sysmon.zip" "$files/Sysmon64.exe"
+    hash=$(sha256sum <"$files/Sysmon64.exe" | cut -d' ' -f1)
+    [ "$hash" = "$SYSMON_SHA" ] || say "WARNING: Microsoft has published another Sysmon than 15.31 ($hash). Windows still checks its signature."
+    for file in setup.cmd setup-all.ps1 setup.ps1 sysmon.ps1 defender.ps1 install-agent.ps1 prepare-snapshot.ps1 sysmon-config.xml; do
+        cp "$ROOT/guest-setup/$file" "$files/"
+    done
+    for file in "$ROOT"/agent/*.py; do case "$file" in */test_*) ;; *) cp "$file" "$files/agent/";; esac; done
+    printf '{"channel": "serial", "sysmon_service": "SvcHelper64"}\n' > "$files/agent/config.json"
+    python3 -I - "$files" <<'PY'
+import hashlib, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+files = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+         for p in sorted(root.rglob("*")) if p.is_file()}
+(root / "hashes.json").write_text(json.dumps({"files": files}, indent=1) + "\n")
+PY
 
-[Install]
-WantedBy=multi-user.target
-UNIT
-    systemctl daemon-reload
-    systemctl enable --quiet fennec-firewall.service
-    local zone=""
-    if systemctl is-active --quiet firewalld; then zone=" zone='trusted'"; fi  # the table above still limits it
-    if command -v ufw >/dev/null && ufw status | has '^Status: active'; then ufw allow in on "$BRIDGE" >/dev/null; fi
-
-    say "[2/4] Let Fennec use the low ports (21 to 995) without root"
-    say 'net.ipv4.ip_unprivileged_port_start = 21' > /etc/sysctl.d/90-fennec.conf
-    sysctl -q -p /etc/sysctl.d/90-fennec.conf
-
-    say "[3/4] Closed network: no way out, this PC is its gateway and DNS server"
-    local xml; xml=$(mktemp)
-    cat > "$xml" <<XML
-<network xmlns:dnsmasq='http://libvirt.org/schemas/network/dnsmasq/1.0'>
-  <name>$NET</name>
-  <bridge name='$BRIDGE'$zone stp='on' delay='0'/>
-  <dns enable='no'/>
-  <ip address='$HOST_IP' netmask='255.255.255.0'>
-    <dhcp><range start='192.168.56.101' end='192.168.56.200'/></dhcp>
-  </ip>
-  <dnsmasq:options>
-    <dnsmasq:option value='dhcp-option=3,$HOST_IP'/>
-    <dnsmasq:option value='dhcp-option=6,$HOST_IP'/>
-  </dnsmasq:options>
-</network>
-XML
-    if v net-info "$NET" >/dev/null 2>&1; then
-        if vm_exists; then need_off; fi
-        if v net-info "$NET" | has '^Active: *yes'; then v net-destroy "$NET" >/dev/null; fi  # stops it only
-        v net-undefine "$NET" >/dev/null
-    fi
-    v net-define "$xml" >/dev/null
-    rm -f "$xml"
-    v net-start "$NET" >/dev/null
-    v net-autostart "$NET" >/dev/null
-
-    say "[4/4] Check"
-    ip -4 addr show "$BRIDGE" | has "$HOST_IP/24" || die "the bridge $BRIDGE did not get $HOST_IP"
-    nft list table inet fennec >/dev/null
-    say "PASSED: the network $NET is on"
+    say "[3/3] $ISO"
+    xorriso -as mkisofs -quiet -J -r -V SBXSETUP -o "$ISO.partial" "$files"
+    mv -f "$ISO.partial" "$ISO"
+    say "PASSED: $(sha256sum "$ISO")"
 }
 
-random() { LC_ALL=C tr -dc "$1" < /dev/urandom 2>/dev/null | head -c "$2" || true; }
-
-domain_xml() {  # $1: the Windows CD
-    local tag mac serial
-    tag=$(random 'A-Z0-9' 7)
-    serial="S3Z2NB0K$(random '0-9' 6)X"
-    mac="00:1b:21:$(random '0-9a-f' 2):$(random '0-9a-f' 2):$(random '0-9a-f' 2)"  # an Intel card
-    local iso; iso=$(printf '%s' "$1" | sed "s/&/\&amp;/g; s/</\&lt;/g; s/'/\&apos;/g")
-    # No USB, sound, shared clipboard, guest agent or memory balloon: fewer devices to attack or to spot.
-    # BIOS boot, because snapshots of a UEFI VM do not work with every libvirt version.
+# The same devices as the definition of a run, so Windows finds no new hardware there. Different:
+# a restart is allowed, and COM1 goes to a file.
+setup_xml() {
     cat <<XML
-<domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
-  <name>$VM</name>
-  <memory unit='MiB'>$MEMORY</memory>
-  <vcpu>$CPUS</vcpu>
-  <sysinfo type='smbios'>
-    <bios><entry name='vendor'>Dell Inc.</entry><entry name='version'>1.21.0</entry><entry name='date'>08/23/2023</entry></bios>
-    <system><entry name='manufacturer'>Dell Inc.</entry><entry name='product'>OptiPlex 7070</entry><entry name='version'>1.0</entry><entry name='serial'>$tag</entry><entry name='sku'>085A</entry><entry name='family'>OptiPlex</entry></system>
-    <baseBoard><entry name='manufacturer'>Dell Inc.</entry><entry name='product'>0YNVJG</entry><entry name='serial'>/$tag/CN7016</entry></baseBoard>
-    <chassis><entry name='manufacturer'>Dell Inc.</entry><entry name='serial'>$tag</entry></chassis>
-  </sysinfo>
-  <os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/><boot dev='cdrom'/><smbios mode='sysinfo'/></os>
-  <features><acpi/><apic/><kvm><hidden state='on'/></kvm></features>
-  <cpu mode='host-passthrough' check='none'>
-    <topology sockets='1' cores='$CPUS' threads='1'/>
-    <feature policy='disable' name='hypervisor'/>
-  </cpu>
-  <clock offset='localtime'><timer name='rtc' tickpolicy='catchup'/><timer name='pit' tickpolicy='delay'/><timer name='hpet' present='no'/></clock>
+<domain type='kvm'>
+  <name>$SETUP</name>
+  <memory unit='GiB'>2</memory>
+  <currentMemory unit='GiB'>2</currentMemory>
+  <vcpu placement='static'>1</vcpu>
+  <os><type arch='x86_64' machine='pc-q35-10.2'>hvm</type><boot dev='hd'/></os>
+  <features>
+    <acpi/><apic/>
+    <hyperv mode='custom'>
+      <relaxed state='on'/><vapic state='on'/><spinlocks state='on' retries='8191'/><vpindex state='on'/>
+      <runtime state='on'/><synic state='on'/><stimer state='on'/><frequencies state='on'/>
+      <tlbflush state='on'/><ipi state='on'/><evmcs state='off'/><avic state='on'/>
+    </hyperv>
+    <vmport state='off'/>
+  </features>
+  <cpu mode='host-passthrough' check='none' migratable='on'><feature policy='disable' name='$1'/></cpu>
+  <clock offset='localtime'>
+    <timer name='rtc' tickpolicy='catchup'/><timer name='pit' tickpolicy='delay'/>
+    <timer name='hpet' present='no'/><timer name='hypervclock' present='yes'/>
+  </clock>
   <on_poweroff>destroy</on_poweroff><on_reboot>restart</on_reboot><on_crash>destroy</on_crash>
+  <pm><suspend-to-mem enabled='no'/><suspend-to-disk enabled='no'/></pm>
   <devices>
-    <disk type='file' device='disk'><driver name='qemu' type='qcow2' discard='unmap'/><source file='$DISK'/><target dev='sda' bus='sata'/><serial>$serial</serial></disk>
-    <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='$iso'/><target dev='sdb' bus='sata'/><readonly/></disk>
-    <controller type='usb' model='none'/>
-    <interface type='network'><source network='$NET'/><mac address='$mac'/><model type='e1000e'/></interface>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/><source file='$DISK'/><target dev='sda' bus='sata'/>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/><source file='$CD'/><target dev='sdb' bus='sata'/><readonly/>
+    </disk>
+    <controller type='usb' index='0' model='none'/>
+    <serial type='file'>
+      <source path='$SERIAL' append='on'/><target type='isa-serial' port='0'><model name='isa-serial'/></target>
+    </serial>
     <input type='mouse' bus='ps2'/><input type='keyboard' bus='ps2'/>
-    <graphics type='vnc' autoport='yes' listen='127.0.0.1'/>
-    <video><model type='vga' vram='65536'/></video>
+    <graphics type='vnc'><listen type='none'/></graphics>
+    <audio id='1' type='none'/>
+    <video><model type='vga' vram='16384' heads='1' primary='yes'/></video>
     <memballoon model='none'/>
   </devices>
-  <qemu:commandline>
-    <qemu:arg value='-global'/><qemu:arg value='ide-hd.model=Samsung SSD 860 EVO 500GB'/>
-    <qemu:arg value='-global'/><qemu:arg value='ide-cd.model=HL-DT-ST DVD+-RW GU90N'/>
-  </qemu:commandline>
+  <seclabel type='dynamic' model='apparmor' relabel='yes'/>
 </domain>
 XML
 }
 
-cmd_create() {
-    [ $# = 1 ] || die "usage: create WINDOWS.iso"
-    [ -f "$1" ] || die "no such file: $1"
-    ! vm_exists || die "the VM $VM already exists; this never replaces it"
-    [ ! -e "$DISK" ] || die "$DISK already exists; move it away first"
-    v net-info "$NET" 2>/dev/null | has '^Active: *yes' || die "run 'network' first"
-    local iso xml; iso=$IMAGES/fennec-windows.iso; xml=$(mktemp)
-    say "[1/3] Copy the Windows CD to where libvirt may read it"
-    [ "$(realpath "$1")" = "$iso" ] || cp "$1" "$iso"
-    say "[2/3] Disk of $DISK_GB GB (takes only what Windows fills)"
-    qemu-img create -q -f qcow2 "$DISK" "${DISK_GB}G"
-    say "[3/3] The VM: $CPUS processors, $MEMORY MB"
-    domain_xml "$iso" > "$xml"
-    v define "$xml" >/dev/null || { rm -f "$DISK" "$xml"; die "libvirt refused the VM; the empty disk was removed"; }
-    rm -f "$xml"
-    say "PASSED. Install Windows 10:  virsh -c qemu:///system start $VM; virt-viewer -c qemu:///system $VM"
+cmd_import() {
+    need_root import
+    need_tools virsh qemu-img python3
+    local iso=${1:-$ISO} source before xml file feature=vmx
+    [ -f "$iso" ] || die "there is no setup CD at $iso: run 'cd' first, as your normal user"
+    need_off "$SOURCE"
+    ! vm_exists "$SETUP" || die "the VM $SETUP already exists. To start over: 'remove-setup', then 'import'"
+    for file in "$DISK" "$CD" "$SERIAL"; do [ ! -e "$file" ] || die "$file already exists. Run 'remove-setup' first"; done
+    [ "$(free_gb "$IMAGES")" -ge 30 ] || die "less than 30 GB free in $IMAGES"
+    source=$(disk_of "$SOURCE") || die "the disk of $SOURCE was not found"
+    [ -f "$source" ] || die "$source does not exist"
+    need_plain_disk "$source"
+
+    say "[1/3] Copy of $source as it is now (some minutes)"
+    before=$(stat -c '%s %Y' "$source")
+    rm -f -- "$DISK.partial"
+    qemu-img convert -f qcow2 -O qcow2 "$source" "$DISK.partial" || { rm -f -- "$DISK.partial"; die "the disk could not be copied"; }
+    [ "$(stat -c '%s %Y' "$source")" = "$before" ] || { rm -f -- "$DISK.partial"; die "$source changed during the copy"; }
+    mv "$DISK.partial" "$DISK"
+    chmod 600 "$DISK"
+
+    say "[2/3] Setup CD and serial log"
+    install -m 644 "$iso" "$CD"
+    install -m 644 /dev/null "$SERIAL"
+
+    say "[3/3] The VM $SETUP"
+    ! grep -q AuthenticAMD /proc/cpuinfo || feature=svm
+    xml=$(mktemp)
+    setup_xml "$feature" > "$xml"
+    if ! v define --validate "$xml"; then
+        rm -f -- "$xml" "$DISK" "$CD" "$SERIAL"
+        die "libvirt refused the VM; the copy was removed"
+    fi
+    rm -f -- "$xml"
+    say "PASSED. Next, as your normal user:"
+    say "  virsh -c qemu:///system start $SETUP && virt-viewer -c qemu:///system --attach $SETUP"
+    say "In Windows: open the CD drive SBXSETUP, double-click setup.cmd, answer Yes."
+    say "Progress: tail -f $SERIAL"
 }
 
-cmd_internet() {
-    need_vm; need_off
-    local macs mac
-    macs=$(v domiflist "$VM" --inactive | awk '$2 == "network" && $3 == "default" { print $5 }')
-    case "${1:-}" in
-        on)
-            [ -z "$macs" ] || { say "Already on."; return; }
-            v net-info default 2>/dev/null | has '^Active: *yes' || v net-start default >/dev/null || die "libvirt's network 'default' cannot start"
-            v attach-interface "$VM" network default --model e1000e --config >/dev/null
-            say "Internet is ON for the setup. Run 'internet off' or 'finish' before any scan.";;
-        off)
-            for mac in $macs; do v detach-interface "$VM" network --mac "$mac" --config >/dev/null; done
-            say "Internet is off.";;
-        *) die "usage: internet on|off";;
-    esac
+# Reads what the VM wrote to COM1 and prints the record of the base image. All of it is untrusted.
+# Arguments: log, base name, disk, its SHA-256, source, variant, 1 to accept an incomplete setup
+make_record() {
+    python3 -I - "$@" <<'PY'
+import datetime, json, os, re, sys
+log, name, disk, sha256, source, variant, unproven = sys.argv[1:]
+
+def plain(value, limit=200):
+    return re.sub(r"[^\x20-\x7e\u00a1-\u024f]", " ", str(value))[:limit]
+
+image, finished, started = {}, None, False
+try:
+    with open(log, "rb") as file:
+        file.seek(max(0, os.path.getsize(log) - 16_000_000))
+        for line in file:
+            try:
+                item = json.loads(line.decode("utf-8"))
+                if item.get("check") == "image" and isinstance(item["data"], dict):
+                    image = item["data"]
+                elif item.get("check") == "done":
+                    finished, started = item["data"].get("ok") is True, False
+                elif item.get("type") == "hello":
+                    started = True  # the agent spoke after the setup had ended
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                continue
+except OSError as error:
+    print(f"note: {error}", file=sys.stderr)
+problems = []
+if finished is not True or not image:
+    problems.append("the setup did not report its end: run setup.cmd in sbx-setup until it says PASSED")
+elif not started:
+    problems.append("the agent has not started by itself yet: start sbx-setup once more, touch nothing for "
+                    "4 minutes, then shut it down (virsh -c qemu:///system shutdown sbx-setup)")
+for text in problems:
+    print(("WARNING: " if unproven == "1" else "") + text, file=sys.stderr)
+if problems and unproven != "1":
+    sys.exit(3)
+if sha256 == "-":
+    sys.exit(0)
+defender = image.get("defender") if isinstance(image.get("defender"), dict) else {}
+tools = image.get("tools") if isinstance(image.get("tools"), dict) else {}
+info = os.stat(disk)
+print(json.dumps({
+    "name": name, "sha256": sha256, "size": info.st_size, "mtime_ns": info.st_mtime_ns, "source": source,
+    "windows_build": plain(image.get("windows_build") or "not known", 40), "variant": variant,
+    "defender": f"service {plain(defender.get('service', 'not known'), 40)}, "
+                f"real-time protection {plain(defender.get('realtime', 'not known'), 40)}",
+    "tools": {plain(k, 40): plain(v) for k, v in list(tools.items())[:20]},
+    "edition": plain(image.get("edition") or "not known", 60),
+    "setup_warnings": [plain(w, 300) for w in (image.get("warnings") or [])[:20]]
+                      if isinstance(image.get("warnings"), list) else [],
+    "setup_problems": problems,
+    "sealed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, indent=1))
+PY
 }
 
-cmd_cd() {
-    need_vm
-    [ -x "$PYTHON" ] || die "host/.venv is missing: see docs/kvm.md"
-    local tool files token file; tool=$(iso_tool); files=$DATA/cd; token=$DATA/agent-token.txt
-    [ -n "$tool" ] || die "xorriso is missing"
-    as_user mkdir -p "$DATA"
-    # The token is made once and kept, so an agent already in the VM keeps working.
-    [ -s "$token" ] || as_user "$PYTHON" -c 'import secrets, sys; open(sys.argv[1], "w").write(secrets.token_hex(16))' "$token"
-    chmod 600 "$token"
-    as_user "$PYTHON" "$ROOT/host/fakenet.py" make-ca >/dev/null || true
-    rm -rf "$files"
-    as_user mkdir -p "$files/agent"
-    for file in setup.ps1 sysmon-config.xml install-agent.ps1 prepare-snapshot.ps1 network.ps1 update-vm.ps1; do cp "$ROOT/guest-setup/$file" "$files/"; done
-    for file in "$ROOT"/agent/*.py; do case "$file" in */test_*) ;; *) cp "$file" "$files/agent/";; esac; done
-    if [ -f "$DATA/fakenet/ca.crt" ]; then cp "$DATA/fakenet/ca.crt" "$files/fakenet-ca.crt"; else say "note: no certificate, so HTTPS will show server names only"; fi
-    printf '{"host_url": "http://%s:8000", "token": "%s", "sysmon_service": "SvcHelper64"}\n' "$HOST_IP" "$(tr -d '\r\n' < "$token")" > "$files/agent/config.json"
-    v change-media "$VM" sdb --eject --force >/dev/null 2>&1 || true  # an empty drive is fine
-    if [ "$(basename "$tool")" = xorriso ]; then set -- "$tool" -as mkisofs; else set -- "$tool"; fi
-    "$@" -quiet -J -r -V SANDBOX -o "$SETUP_ISO" "$files"
-    v change-media "$VM" sdb "$SETUP_ISO" --insert --force >/dev/null
-    say "PASSED: the setup CD is in the VM's drive D:"
+cmd_seal() {
+    need_root seal
+    need_tools virsh qemu-img python3 sha256sum
+    local replace=0 unproven=0 owner hash names
+    while [ $# -gt 0 ]; do
+        case "$1" in --replace) replace=1;; --unproven) unproven=1;; *) die "unknown option for seal: $1";; esac
+        shift
+    done
+    owner=$(caller) || exit 1
+    need_off "$SETUP"
+    [ "$(disk_of "$SETUP")" = "$DISK" ] || die "$SETUP does not use $DISK"
+    need_plain_disk "$DISK"
+    if [ -e "$BASE" ] || [ -e "$RECORD" ]; then
+        [ "$replace" = 1 ] || die "$BASE already exists. To make it again: seal --replace"
+        names=$(v list --all --name)
+        ! grep -qE '^sbx-[0-9]+$' <<<"$names" || die "a run still exists; end it before the base is replaced"
+    fi
+    make_record "$SERIAL" "$BASE_NAME" "$DISK" - "$SOURCE" "$VARIANT" "$unproven" || die "not sealed (see above). To seal anyway: seal --unproven"
+    install -d -o root -g root -m 755 "$SBX" "$SBX/base"
+    install -d -o "${owner%:*}" -g "${owner#*:}" -m 711 "$RUNS"
+    [ "$(free_gb "$SBX")" -ge 25 ] || die "less than 25 GB free in $SBX"
+
+    say "[1/3] One flat file (some minutes)"
+    rm -f -- "$BASE.partial" "$RECORD.partial"
+    qemu-img convert -f qcow2 -O qcow2 "$DISK" "$BASE.partial" || { rm -f -- "$BASE.partial"; die "the disk could not be copied"; }
+    chown root:root "$BASE.partial"
+    chmod 444 "$BASE.partial"
+    sync "$BASE.partial"
+
+    say "[2/3] SHA-256"
+    hash=$(sha256sum <"$BASE.partial" | cut -d' ' -f1)
+    make_record "$SERIAL" "$BASE_NAME" "$BASE.partial" "$hash" "$SOURCE" "$VARIANT" "$unproven" > "$RECORD.partial" 2>/dev/null
+    chmod 444 "$RECORD.partial"
+
+    say "[3/3] In place"
+    rm -f -- "$RECORD"  # first: without its record a base is never used
+    mv -f "$BASE.partial" "$BASE"
+    mv -f "$RECORD.partial" "$RECORD"
+    sync "$BASE" "$RECORD" "$SBX/base"
+    cat "$RECORD"
+    say "PASSED: $BASE is sealed. $SETUP is no longer needed: 'remove-setup' deletes it."
 }
 
-cmd_finish() {
-    need_vm; need_off
-    say "[1/3] Eject the CD, cut the internet"
-    v change-media "$VM" sdb --eject --config >/dev/null 2>&1 || true
-    if v domblklist "$VM" --inactive | awk '$1 == "sdb"' | has '\.iso'; then die "the CD is still in the drive"; fi
-    cmd_internet off
-    say "[2/3] Replace the snapshot $SNAPSHOT"
-    if v snapshot-list "$VM" --name | has -x "$SNAPSHOT"; then v snapshot-delete "$VM" "$SNAPSHOT" >/dev/null; fi
-    v snapshot-create-as "$VM" "$SNAPSHOT" 'Clean state for analyses' >/dev/null
-    say "[3/3] Check"
-    v snapshot-list "$VM" --name | has -x "$SNAPSHOT" || die "the snapshot was not made"
-    say "PASSED. The clean snapshot is ready; the scan page should show no warnings."
+cmd_remove_setup() {
+    need_root remove-setup
+    need_tools virsh
+    if vm_exists "$SETUP"; then
+        need_off "$SETUP"
+        v undefine "$SETUP" >/dev/null
+    fi
+    rm -f -- "$DISK" "$DISK.partial" "$CD" "$SERIAL" "$SERIAL".[0-9]
+    say "PASSED: $SETUP and its files are gone. $SOURCE was not touched."
 }
 
-usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 main() {
     local command=${1:-}; [ $# = 0 ] || shift
     case "$command" in
-        check|network|create|internet|cd|finish) need_root; "cmd_$command" "$@";;
+        check|cd|import|seal) "cmd_$command" "$@";;
+        remove-setup) cmd_remove_setup;;
         *) usage; exit 2;;
     esac
 }

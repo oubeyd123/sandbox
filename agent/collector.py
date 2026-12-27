@@ -62,7 +62,9 @@ def prepare_folder(folder):
         f"icacls '{folder}' /grant '*S-1-5-32-545:(OI)(CI)M' /T /Q | Out-Null;"
         "if ($LASTEXITCODE) { throw 'icacls failed' };"
         f"$acl = Get-Acl -LiteralPath '{folder}' -Audit;"
-        f"$rule = New-Object Security.AccessControl.FileSystemAuditRule('Everyone','{AUDIT_RIGHTS}',"
+        f"$rule = New-Object Security.AccessControl.FileSystemAuditRule("
+        # The SID of Everyone, whose name depends on the Windows language.
+        f"(New-Object Security.Principal.SecurityIdentifier 'S-1-1-0'),'{AUDIT_RIGHTS}',"
         "'ContainerInherit,ObjectInherit','None','Success');"
         "$acl.SetAuditRule($rule);"
         f"Set-Acl -LiteralPath '{folder}' -AclObject $acl"
@@ -169,6 +171,41 @@ def audit_reader(folder):
                          "object_type": fields.get("ObjectType")}}
 
     return convert
+
+
+class OutsideHelper:
+    """Test T3 only: a program that is not the sample's child renames the files in the test folder.
+
+    It is started before the sample, waits, and adds .bak to every name 5 seconds after the sample
+    started. The report must show it as unrelated to the sample.
+    """
+
+    DELAY = 5
+
+    def __init__(self, folder, flag):
+        if "'" in f"{folder}{flag}":
+            raise ValueError("bad test folder")
+        self.flag, self.due = Path(flag), None
+        self.flag.unlink(missing_ok=True)
+        script = (
+            "$end = (Get-Date).AddMinutes(10);"
+            f"while (-not (Test-Path -LiteralPath '{flag}')) {{"
+            " if ((Get-Date) -gt $end) { exit 1 }; Start-Sleep -Milliseconds 200 };"
+            # The list is complete before the first rename, or new names would be found again.
+            f"$files = @(Get-ChildItem -LiteralPath '{folder}' -Recurse -File);"
+            "foreach ($f in $files) { Rename-Item -LiteralPath $f.FullName -NewName ($f.Name + '.bak') }")
+        self.process = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                                        creationflags=subprocess.CREATE_NO_WINDOW)
+        logging.info("Test helper started, PID %s", self.process.pid)
+
+    def sample_started(self):
+        self.due = time.monotonic() + self.DELAY
+
+    def __call__(self):
+        if self.due is not None and time.monotonic() >= self.due:
+            self.due = None
+            self.flag.touch()
+            logging.info("Test helper told to rename the files")
 
 
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
